@@ -256,3 +256,12 @@ pmp_spec_test:
 	riscv64-unknown-elf-ld -T link.ld -o pmp_spec_test.elf crt0.o pmp_spec_test.o
 	riscv64-unknown-elf-objdump -d pmp_spec_test.elf
 	riscv64-unknown-elf-objcopy -O verilog -j .text -j .rodata -j .data --verilog-data-width=8 pmp_spec_test.elf pmp_spec_test.hex
+
+# Every program above, for verification/regress/run_regress.sh: its testbenches $readmemh these hex files, which
+#   .gitignore keeps out of a clone. None of the targets is a file target, so each run rebuilds every image from
+#   its current source. "all" stays crt0.hex only, for its other callers.
+regress: all csr_test m_test priv_test a_test c_test hello_c interrupt_test uart_plic_meip_test \
+         uart_plic_seip_test sv39_real_test m10_debug_test pmp_spec_test
+
+# every target rewrites the shared crt0.o, so a -j build would race on it
+.NOTPARALLEL:

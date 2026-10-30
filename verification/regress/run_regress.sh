@@ -92,7 +92,9 @@ done < "$DESIGN_LIST"
 INCFLAGS="-I $REPO_ROOT/design -I $REPO_ROOT/design/defaults -I $REPO_ROOT/testbench -I $REPO_ROOT/verification/reference"
 
 echo "=== Building firmware/testbench prerequisites ==="
-make -C "$REPO_ROOT/firmware" >/tmp/qv_regress_firmware_build.log 2>&1
+# "regress" builds every program a testbench loads ("all" is crt0.hex only), under run_lockstep.sh's lock since
+# both rebuild firmware/'s shared crt0.o
+flock "${TMPDIR:-/tmp}/qv_lockstep_fw.lock" make -C "$REPO_ROOT/firmware" regress >/tmp/qv_regress_firmware_build.log 2>&1
 if [ $? -ne 0 ]; then
     echo "firmware build FAILED -- see /tmp/qv_regress_firmware_build.log" >&2
     exit 1
