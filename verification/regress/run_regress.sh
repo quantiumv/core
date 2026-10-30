@@ -112,6 +112,11 @@ parse_verdict() {
     # testbench/ corpus) -- so checking FAILURES PRESENT first is safe
     # even though both strings can appear in the same log.
     local logf="$1"
+    # A $readmemh that can't open its image only logs an error and runs on, so a testbench can still pass on
+    # whatever the memory held (soc_c_regression_tb did, on crt0.hex): never count that as a pass
+    if grep -qE '\$readmem[hb]: Unable to open' "$logf"; then
+        echo "NO_IMAGE"; return
+    fi
     if grep -q "FAILURES PRESENT" "$logf"; then
         echo "FAIL"; return
     fi
