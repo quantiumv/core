@@ -610,6 +610,12 @@ module qv_commit #(
         else if (sret_fx) actual_next_pc = i_sepc;
         else              actual_next_pc = i_head_entry.next_pc;
     end
+    // probes read by name from outside (lockstep_side.sv: h_fpw; perf_common.svh: plain1): the head writes FP
+    // state; the head retires and may be followed
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire h_fpw  = s_fpw[0];
+    wire plain1 = (COMMIT_W > 1) && commit && s_pl[0];
+    /* verilator lint_on UNUSEDSIGNAL */
     // the group's last member: its next pc is where the architectural pc goes; and how many retire
     wire [63:0] last_next_pc = ret[2] ? he2.next_pc : ret[1] ? he1.next_pc : actual_next_pc;
     wire [1:0]  n_ret        = 2'(ret[0]) + 2'(ret[1]) + 2'(ret[2]);
