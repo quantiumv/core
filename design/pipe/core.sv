@@ -1167,9 +1167,11 @@ module core
     logic [31:0] sb_addr;
     logic [63:0] sb_dat;
     logic [7:0]  sb_sel;
+    /* verilator lint_off UNUSEDSIGNAL */
     logic [31:3] sb_raddr;                // (W3a) the beat answered this cycle (with SB_PIPE the bus may carry the next)
-    logic [63:0] sb_rdat;
+    logic [63:0] sb_rdat;                 // (read by the D$'s update only: unused with DCACHE 0)
     logic [7:0]  sb_rsel;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic        sb_cyc, sb_beat, sb_go, sb_go_idle, sb_ready, sb_empty, sb_match, lsu_load_near, lsu_in_bus, c_sb_push;
     logic [31:3] sb_match_addr;
     assign lsu_bus_busy  = lsu0_bus_busy || lsu1_bus_busy;
