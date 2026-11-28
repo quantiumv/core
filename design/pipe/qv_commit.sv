@@ -357,10 +357,11 @@ module qv_commit #(
     wire sb_drain_first = is_fence_i || (is_sys && i_head_ctrl.sys_op == QV_SYS_EBREAK) || is_fence_wr;
     wire sb_ok          = (!sb_posted || i_sb_ready) && (!sb_drain_first || i_sb_empty);
     wire commit = head_ready && (!is_fence_i || i_fetch_idle) && sb_ok && !irq && !halt_take && !head_dbg_entry;
-    logic commit2;                                       // O4: the entry behind the head retires too (see below)
-    logic h1_posted;
-    assign o_sb_push1 = commit2 && h1_posted;
-    assign o_sb_push  = (commit && sb_posted) || o_sb_push1;
+    // O4, W3: the slots of the commit group, the head in slot 0 (see "the commit group" below); ret[k]: slot k retires
+    localparam int NS = 3;                               // slots the group rules are written for; COMMIT_W are used
+    logic [NS-1:0] ret, s_post;
+    assign o_sb_push1 = ret[1] && s_post[1];
+    assign o_sb_push  = |(ret & s_post);
     always_ff @(posedge clk) begin
         if (rst) commit_q <= 1'b0;
         else     commit_q <= commit;
@@ -447,14 +448,25 @@ module qv_commit #(
     assign o_commit_pop = commit;
     assign o_commit_now = commit;
 
-    // The predictors train on the head, or (O4) on the second retirement when that is the branch or jump: a pair
-    // never holds two (below), and a pair's head always retires cleanly, outside a Program Buffer run.
-    wire [1:0]  hd_kind = qv_ctl_kind(i_head_entry.raw);
-    wire [1:0]  h1_kind = qv_ctl_kind(i_head1_entry.raw);
+    // The predictors train on the head, or (O4) on a younger retirement of the group when that is the branch or
+    // jump: a group never holds two (below), and a group's older members always retire cleanly, outside a Program
+    // Buffer run.
+    // the group's slots: entry, control, LSU result, tag (one name per slot: Icarus cannot select a member of an
+    // indexed array element)
+    /* verilator lint_off UNUSEDSIGNAL */
+    rob_entry_t he0, he1, he2;
+    rob_ctrl_t  hc0, hc1, hc2;
+    lsu_res_t   hr0, hr1, hr2;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [QV_ROB_TAG_W-1:0] ht1;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [NS-1:0] hv, hrok;                     // (bit 0, the head's, is not looked at)
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [NS-1:0] s_ctl;
     /* verilator lint_off UNUSEDSIGNAL */
     rob_entry_t t_entry;                         // its pc, raw and next pc
     /* verilator lint_on UNUSEDSIGNAL */
-    assign t_entry = (commit2 && h1_kind != 2'd0) ? i_head1_entry : i_head_entry;
+    assign t_entry = (ret[2] && s_ctl[2]) ? he2 : (ret[1] && s_ctl[1]) ? he1 : he0;
 
     // ---------------- branch target buffer training ----------------
     wire [1:0]  h_kind = qv_ctl_kind(t_entry.raw);
@@ -475,47 +487,75 @@ module qv_commit #(
     assign o_btb_upd_tgt   = t_entry.next_pc;
     assign o_btb_upd_taken = (h_kind == 2'd2) || (t_entry.next_pc != t_entry.pc + (h_rvc ? 64'd2 : 64'd4));
 
-    // ---------------- the second retirement (O4) ----------------
-    // With COMMIT_W 2 the entry behind the head retires in the same cycle when neither has anything the one-wide
-    // rules order around a retirement. The head (plain1): it commits, takes no trap and no Debug Mode entry (commit
-    // excludes those), is no CSR, system, serializing, FENCE, atomic or mispredicted op, and runs outside a Program
-    // Buffer run and a single step (both retire one at a time). The second: complete, no fault marker, trigger mark
-    // or memory fault, none of those classes either, its memory result at hand (i_lsu_res1_ok), and against the
-    // head: at most one posted store (and room for it), one branch or jump (the predictors train once), one write
-    // of FP state (one FP register write port, one fflags and FS update). The sample point follows the pair, so
-    // nothing an interrupt or a halt could take sits between the two.
-    wire h_fence   = i_head_entry.raw[6:0] == 7'b0001111;
-    wire h_atomic  = i_head_entry.raw[6:0] == 7'b0101111;
-    wire h_fpw     = (i_head_ctrl.rd_fp && i_head_entry.rd_wen) || (i_head_ctrl.cls == QV_FU_FPU);
-    wire h1_fence  = i_head1_entry.raw[6:0] == 7'b0001111;
-    wire h1_atomic = i_head1_entry.raw[6:0] == 7'b0101111;
-    wire h1_fpw    = (i_head1_ctrl.rd_fp && i_head1_entry.rd_wen) || (i_head1_ctrl.cls == QV_FU_FPU);
-    wire h1_is_lsu = (i_head1_ctrl.cls == QV_FU_LSU) && !i_head1_ctrl.xcpt;
-    assign h1_posted = h1_is_lsu && i_lsu_res1.posted;
-    wire plain1 = (COMMIT_W > 1) && commit && !is_trap && (i_head_ctrl.cls != QV_FU_CSR)
-                  && (i_head_ctrl.cls != QV_FU_SYS) && !i_head_ctrl.serialize && !i_head_entry.mispredict
-                  && !h_fence && !h_atomic && !i_pb_active && !i_dbg_stepping;
-    assign commit2 = plain1 && i_head1_valid && i_head1_entry.complete
-                  && !i_head1_ctrl.xcpt && !i_head1_ctrl.trig_exc && !i_head1_ctrl.trig_debug
-                  && (i_head1_ctrl.cls != QV_FU_CSR) && (i_head1_ctrl.cls != QV_FU_SYS) && !i_head1_ctrl.serialize
-                  && !h1_fence && !h1_atomic
-                  && (!h1_is_lsu || (i_lsu_res1_ok && !i_lsu_res1.xcpt))
-                  && !(sb_posted && h1_posted) && (!h1_posted || i_sb_ready)
-                  && !(hd_kind != 2'd0 && h1_kind != 2'd0)
-                  && !(h_fpw && h1_fpw);
-    assign o_commit_pop2    = commit2;
-    assign o_instr_retired2 = commit2;          // a pair retires outside Debug Mode, so stopcount never applies
+    // ---------------- the commit group (O4, W3) ----------------
+    // With COMMIT_W above 1, the entries behind the head retire in the same cycle, in order, while none has anything
+    // the one-wide rules order around a retirement. Every member but the last may be followed (s_pl): the head
+    // commits, takes no trap and no Debug Mode entry (commit excludes those), is no CSR, system, serializing, FENCE,
+    // atomic or mispredicted op, and runs outside a Program Buffer run and a single step (both retire one at a time);
+    // a younger member is not mispredicted. Each younger member (s_ok): complete, no fault marker, trigger mark or
+    // memory fault, none of those classes either, its memory result at hand (hrok), and, against every older member
+    // (s_grp): at most one posted store a group (and room for it), one branch or jump (the predictors train once),
+    // one write of FP state (one FP register write port, one fflags and FS update). The sample point follows the
+    // group, so nothing an interrupt or a halt could take sits between two of its members. Slot 2 is not wired yet:
+    // COMMIT_W is at most 2.
+    assign he0 = i_head_entry;   assign hc0 = i_head_ctrl;   assign hr0 = i_lsu_res;
+    assign he1 = i_head1_entry;  assign hc1 = i_head1_ctrl;  assign hr1 = i_lsu_res1;  assign ht1 = i_head1_tag;
+    assign he2 = '0;             assign hc2 = '0;            assign hr2 = '0;
+    assign hv   = {1'b0, i_head1_valid, i_head_valid};
+    assign hrok = {1'b0, i_lsu_res1_ok, 1'b1};
+    logic [NS-1:0] s_fpw, s_stc, s_mp, s_lsu;
+    logic [63:0]   s_pc [NS], s_npc [NS];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [NS-1:0] s_ok, s_grp;                  // (bit 0, the head's, is not looked at)
+    logic [NS-1:0] s_pl;                         // (nor the last slot's)
+    /* verilator lint_on UNUSEDSIGNAL */
+    for (genvar k = 0; k < NS; k++) begin : g_slot
+        /* verilator lint_off UNUSEDSIGNAL */
+        rob_entry_t e;
+        rob_ctrl_t  c;
+        lsu_res_t   r;
+        /* verilator lint_on UNUSEDSIGNAL */
+        assign e = (k == 0) ? he0 : (k == 1) ? he1 : he2;
+        assign c = (k == 0) ? hc0 : (k == 1) ? hc1 : hc2;
+        assign r = (k == 0) ? hr0 : (k == 1) ? hr1 : hr2;
+        wire s_fence  = e.raw[6:0] == 7'b0001111;
+        wire s_atomic = e.raw[6:0] == 7'b0101111;
+        assign s_lsu[k]  = (c.cls == QV_FU_LSU) && !c.xcpt;
+        assign s_ctl[k]  = qv_ctl_kind(e.raw) != 2'd0;
+        assign s_fpw[k]  = (c.rd_fp && e.rd_wen) || (c.cls == QV_FU_FPU);
+        assign s_post[k] = s_lsu[k] && r.posted;
+        assign s_stc[k]  = c.is_store_class;
+        assign s_mp[k]   = e.mispredict && !e.recovered;
+        assign s_pc[k]   = e.pc;
+        assign s_npc[k]  = e.next_pc;
+        if (k == 0) begin : g_head
+            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize
+                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;
+            assign s_ok[k]  = 1'b1;
+            assign s_grp[k] = 1'b1;
+            assign ret[k]   = commit;
+        end else begin : g_young
+            assign s_pl[k]  = !e.mispredict;
+            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug
+                              && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize
+                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))
+                              && (!s_post[k] || i_sb_ready);
+            assign s_grp[k] = !(s_post[k] && |s_post[k-1:0]) && !(s_ctl[k] && |s_ctl[k-1:0])
+                              && !(s_fpw[k] && |s_fpw[k-1:0]);
+            assign ret[k]   = (k < COMMIT_W) && commit && &s_pl[k-1:0] && &s_ok[k:1] && &s_grp[k:1];
+        end
+    end
+    assign o_commit_pop2   = ret[1];
+    assign o_instr_retired2 = ret[1];           // a group retires outside Debug Mode, so stopcount never applies
 
-    wire writes_rd1 = i_head1_entry.rd_wen;     // never a trap
-    wire rd_fp1     = i_head1_ctrl.rd_fp;
-    assign o_regfile2_we   = commit2 && writes_rd1 && !rd_fp1;
-    assign o_regfile2_sel  = i_head1_entry.rd;
-    assign o_regfile2_data = i_head1_entry.value;
-    assign o_commit2_valid  = commit2;
-    assign o_commit2_rd     = i_head1_entry.rd;
-    assign o_commit2_rd_wen = i_head1_entry.rd_wen;
-    assign o_commit2_rd_fp  = rd_fp1;
-    assign o_commit2_tag    = i_head1_tag;
+    assign o_regfile2_we   = ret[1] && he1.rd_wen && !hc1.rd_fp;     // never a trap
+    assign o_regfile2_sel  = he1.rd;
+    assign o_regfile2_data = he1.value;
+    assign o_commit2_valid  = ret[1];
+    assign o_commit2_rd     = he1.rd;
+    assign o_commit2_rd_wen = he1.rd_wen;
+    assign o_commit2_rd_fp  = hc1.rd_fp;
+    assign o_commit2_tag    = ht1;
 
     // ---------------- LR/SC reservation ----------------
     // Set by a clean LR, to the address it loaded. Cleared by retiring any
@@ -531,8 +571,8 @@ module qv_commit #(
         end else if (commit && i_head_ctrl.is_lr && !is_trap) begin
             res_valid_q <= 1'b1;
             res_addr_q  <= i_lsu_res.vaddr;
-        end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin
-            res_valid_q <= 1'b0;                     // (an LR never retires in a pair, a store may be the second)
+        end else if (|(ret & s_stc)) begin
+            res_valid_q <= 1'b0;                     // (an LR never retires behind another, a store may)
         end
     end
     assign o_res_valid = res_valid_q;
@@ -550,13 +590,15 @@ module qv_commit #(
     assign o_commit_rd_wen = i_head_entry.rd_wen;
     assign o_commit_rd_fp  = rd_fp;
 
-    // one FP register write and one fflags accrual a cycle: a pair writes FP state at most once (above)
-    wire fp_w1 = commit2 && h1_fpw;
-    assign o_fprf_we   = (commit && writes_rd && rd_fp) || (fp_w1 && writes_rd1 && rd_fp1);
-    assign o_fprf_sel  = fp_w1 ? i_head1_entry.rd : i_head_entry.rd;
-    assign o_fprf_data = fp_w1 ? i_head1_entry.value : i_head_entry.value;
-    assign o_fp_accrue = (commit && !faulted && i_head_ctrl.cls == QV_FU_FPU) ? i_head_entry.fflags
-                       : (fp_w1 && i_head1_ctrl.cls == QV_FU_FPU) ? i_head1_entry.fflags : 5'b0;
+    // one FP register write and one fflags accrual a cycle: a group writes FP state at most once (above)
+    wire [NS-1:1] fp_w = ret[NS-1:1] & s_fpw[NS-1:1];             // ... by a younger member
+    assign o_fprf_we   = (commit && writes_rd && rd_fp) || (fp_w[1] && he1.rd_wen && hc1.rd_fp)
+                       || (fp_w[2] && he2.rd_wen && hc2.rd_fp);
+    assign o_fprf_sel  = fp_w[2] ? he2.rd : fp_w[1] ? he1.rd : he0.rd;
+    assign o_fprf_data = fp_w[2] ? he2.value : fp_w[1] ? he1.value : he0.value;
+    assign o_fp_accrue = (commit && !faulted && hc0.cls == QV_FU_FPU) ? he0.fflags
+                       : (fp_w[1] && hc1.cls == QV_FU_FPU) ? he1.fflags
+                       : (fp_w[2] && hc2.cls == QV_FU_FPU) ? he2.fflags : 5'b0;
     assign o_commit_tag    = i_head_tag;
 
     // ---------------- next pc / redirect ----------------
@@ -568,6 +610,12 @@ module qv_commit #(
         else if (sret_fx) actual_next_pc = i_sepc;
         else              actual_next_pc = i_head_entry.next_pc;
     end
+    // the group's last member: its next pc is where the architectural pc goes; and how many retire
+    wire [63:0] last_next_pc = ret[2] ? he2.next_pc : ret[1] ? he1.next_pc : actual_next_pc;
+    wire [1:0]  n_ret        = 2'(ret[0]) + 2'(ret[1]) + 2'(ret[2]);
+    // a younger member that recovered at execute redirected fetch already; one that did not redirects now (it is
+    // the group's last: a mispredicted member is never followed)
+    wire        young_redir  = |(ret[NS-1:1] & s_mp[NS-1:1]);
 
     // privilege after this retirement; trap wins over xRET, as in ref_core.sv
     always_ff @(posedge clk) begin
@@ -588,14 +636,13 @@ module qv_commit #(
     wire [63:0] irq_vector = {irq_tvec[63:2], 2'b00} + ((irq_tvec[1:0] == 2'b01) ? {58'b0, int_cause, 2'b00} : 64'b0);
     // A debug entry redirects to the architectural pc (fetch is held, so it only records it and everything
     // in flight is flushed); a resume restarts at the live dpc.
-    // (O4) a pair redirects only for its second, a mispredicted branch: its head can do none of these
+    // (O4) a group redirects only for its last, a mispredicted branch: its older members can do none of these
     // (O3) a mispredict recovered at execute has redirected fetch already: none for it here
     assign o_redirect_valid = irq || halt_take || head_dbg_entry || i_dbg_resume
-                              || (commit && (trap_fx || mret_fx || sret_fx || i_head_entry.mispredict && !i_head_entry.recovered
-                                             || i_head_ctrl.serialize))
-                              || (commit2 && i_head1_entry.mispredict && !i_head1_entry.recovered);
+                              || (commit && (trap_fx || mret_fx || sret_fx || s_mp[0] || i_head_ctrl.serialize))
+                              || young_redir;
     assign o_redirect_pc    = irq ? irq_vector : (halt_take || head_dbg_entry) ? arch_pc_q : i_dbg_resume ? i_dpc
-                            : commit2 ? i_head1_entry.next_pc : actual_next_pc;
+                            : last_next_pc;
     assign o_redirect_ctx   = irq || (commit && (trap_fx || mret_fx || sret_fx || i_head_ctrl.serialize));
 
     // architectural PC: the next instruction to retire
@@ -603,8 +650,7 @@ module qv_commit #(
         if (rst)                arch_pc_q <= RESET_PC;
         else if (irq)           arch_pc_q <= irq_vector;
         else if (i_dbg_resume)  arch_pc_q <= i_dpc;
-        else if (commit2)       arch_pc_q <= i_head1_entry.next_pc;
-        else if (commit)        arch_pc_q <= actual_next_pc;
+        else if (commit)        arch_pc_q <= last_next_pc;
     end
     assign o_pc      = arch_pc_q;
     assign o_next_pc = actual_next_pc;
@@ -615,12 +661,9 @@ module qv_commit #(
         if (rst) begin
             order_q         <= 64'b0;
             prev_pc_wdata_q <= RESET_PC;
-        end else if (commit2) begin
-            order_q         <= order_q + 64'd2;
-            prev_pc_wdata_q <= i_head1_entry.next_pc;
         end else if (commit) begin
-            order_q         <= order_q + 64'd1;
-            prev_pc_wdata_q <= actual_next_pc;
+            order_q         <= order_q + 64'(n_ret);
+            prev_pc_wdata_q <= last_next_pc;
         end
     end
 
@@ -646,25 +689,27 @@ module qv_commit #(
 
     // channel 1: the second retirement (its pc is the head's next pc, so it is never an interrupt's first)
     assign o_rvfi1_order      = order_q + 64'd1;
-    assign o_rvfi1_insn       = i_head1_entry.raw;
-    assign o_rvfi1_rs1_addr   = i_head1_ctrl.rvfi_rs1;
-    assign o_rvfi1_rs2_addr   = i_head1_ctrl.rvfi_rs2;
-    assign o_rvfi1_rd_addr    = (writes_rd1 && !rd_fp1) ? i_head1_entry.rd : 5'b0;
-    assign o_rvfi1_rd_wdata   = (writes_rd1 && !rd_fp1 && i_head1_entry.rd != 5'b0) ? i_head1_entry.value : 64'b0;
-    assign o_rvfi1_frd_wvalid = commit2 && writes_rd1 && rd_fp1;
-    assign o_rvfi1_frd_addr   = (writes_rd1 && rd_fp1) ? i_head1_entry.rd : 5'b0;
-    assign o_rvfi1_frd_wdata  = (writes_rd1 && rd_fp1) ? i_head1_entry.value : 64'b0;
-    assign o_rvfi1_pc_rdata   = i_head1_entry.pc;
-    assign o_rvfi1_pc_wdata   = i_head1_entry.next_pc;
-    assign o_rvfi1_mem_addr   = h1_is_lsu ? i_lsu_res1.mem_addr  : 64'b0;
-    assign o_rvfi1_mem_rmask  = h1_is_lsu ? i_lsu_res1.mem_rmask : 8'b0;
-    assign o_rvfi1_mem_wmask  = h1_is_lsu ? i_lsu_res1.mem_wmask : 8'b0;
-    assign o_rvfi1_mem_rdata  = h1_is_lsu ? i_lsu_res1.mem_rdata : 64'b0;
-    assign o_rvfi1_mem_wdata  = h1_is_lsu ? i_lsu_res1.mem_wdata : 64'b0;
+    assign o_rvfi1_insn       = he1.raw;
+    assign o_rvfi1_rs1_addr   = hc1.rvfi_rs1;
+    assign o_rvfi1_rs2_addr   = hc1.rvfi_rs2;
+    assign o_rvfi1_rd_addr    = (he1.rd_wen && !hc1.rd_fp) ? he1.rd : 5'b0;
+    assign o_rvfi1_rd_wdata   = (he1.rd_wen && !hc1.rd_fp && he1.rd != 5'b0) ? he1.value : 64'b0;
+    assign o_rvfi1_frd_wvalid = ret[1] && he1.rd_wen && hc1.rd_fp;
+    assign o_rvfi1_frd_addr   = (he1.rd_wen && hc1.rd_fp) ? he1.rd : 5'b0;
+    assign o_rvfi1_frd_wdata  = (he1.rd_wen && hc1.rd_fp) ? he1.value : 64'b0;
+    assign o_rvfi1_pc_rdata   = he1.pc;
+    assign o_rvfi1_pc_wdata   = he1.next_pc;
+    assign o_rvfi1_mem_addr   = s_lsu[1] ? hr1.mem_addr  : 64'b0;
+    assign o_rvfi1_mem_rmask  = s_lsu[1] ? hr1.mem_rmask : 8'b0;
+    assign o_rvfi1_mem_wmask  = s_lsu[1] ? hr1.mem_wmask : 8'b0;
+    assign o_rvfi1_mem_rdata  = s_lsu[1] ? hr1.mem_rdata : 64'b0;
+    assign o_rvfi1_mem_wdata  = s_lsu[1] ? hr1.mem_wdata : 64'b0;
 
 `ifndef SYNTHESIS
-    // a pair is two consecutive instructions of the program
-    always @(posedge clk) if (!rst && commit2 && i_head1_entry.pc != i_head_entry.next_pc)
-        $error("qv_commit: a pair whose second does not follow its head");
+    // a group is consecutive instructions of the program
+    for (genvar k = 1; k < NS; k++) begin : g_adj
+        always @(posedge clk) if (!rst && ret[k] && s_pc[k] != s_npc[k-1])
+            $error("qv_commit: a group member %0d that does not follow the one before it", k);
+    end
 `endif
 endmodule
