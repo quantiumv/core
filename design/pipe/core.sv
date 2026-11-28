@@ -1142,6 +1142,10 @@ module core
     // port for the whole line (the others wait while dc_busy)
     localparam bit DC_ON = DCACHE && (PMA_RAM_SIZE != 64'd0);
     logic        dc_busy, dc_hit, dc_cyc, dc_fill_req, dc_fill, dc_fill_err, dc_inv;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        dc_hit1, sb_match1;           // (W3c) the second engine's D$ lookup and buffer match
+    logic [63:0] dc_dat1;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [63:0] dc_dat, dc_fill_dat;
     logic [31:3] dc_addr;
     assign fetch_yield = FETCH_YIELD && (lsu_bus_busy || sb_beat || sb_go_idle || ptw_wants || dc_busy);
@@ -1190,6 +1194,10 @@ module core
     logic [43:0] eng_ppn;
     lsu_res_t eng_res;
     logic     lsq_early, lsq_match;         // (the queue) no barrier is older than lsu0's op; a posted store matches
+    // (W3c) what a second engine and its queue read of lsu0 (unused with one engine)
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic     lsu0_avail, lsu0_pa_plain, lsu0_port_want, lsu0_drive;
+    /* verilator lint_on UNUSEDSIGNAL */
     qv_lsu #(.SB_EN(SB_DEPTH > 0), .PMA_RAM_BASE(PMA_RAM_BASE), .PMA_RAM_SIZE(PMA_RAM_SIZE),
              .PROBE(SV39_EN && DTLB_PROBE), .EARLY(LSQ_DEPTH > 0 && LSQ_EARLY), .EARLY_ST(LSQ_EARLY_ST),
              .HANDOFF(LSQ_DEPTH > 0 && LSQ_HANDOFF), .DC_EN(DC_ON), .ROB_DEPTH(ROB_DEPTH)) lsu0 (
@@ -1215,7 +1223,8 @@ module core
         .i_sb_empty(sb_empty), .i_sb_match(sb_match || lsq_match), .i_sb_beat(sb_beat), .i_sb_go(sb_go_idle), .i_fetch_start(fetch_start_q),
         .o_sb_addr(sb_match_addr), .o_load_near(lsu_load_near), .o_in_bus(lsu_in_bus), .o_take(eng_take),
         .i_dc_hit(dc_hit), .i_dc_dat(dc_dat), .i_dc_busy(dc_busy), .o_dc_fill_req(dc_fill_req),
-        .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(dc_inv)
+        .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(dc_inv),
+        .o_avail(lsu0_avail), .o_pa_plain(lsu0_pa_plain), .o_port_want(lsu0_port_want), .o_drive(lsu0_drive)
     );
 
     // ---------------- the load/store queue ----------------
@@ -1281,7 +1290,7 @@ module core
                 .clk(clk), .rst(rst),
                 .i_push(c_sb_push), .i_push_addr(sb_push_res.mem_addr[31:3]), .i_push_sel(sb_push_res.mem_wmask),
                 .i_push_data(sb_push_res.mem_wdata), .o_ready(sb_ready), .o_empty(sb_empty),
-                .i_match_addr(sb_match_addr), .o_match(sb_match),
+                .i_match_addr(sb_match_addr), .o_match(sb_match), .o_match1(sb_match1),
                 .i_lsu_busy(lsu_bus_busy), .i_lsu_inflight(lsu_in_bus || dc_busy), .i_ptw_beat(ptw_beat),
                 .i_load_near(lsu_load_near),
                 .o_start_now(sb_go), .o_start_idle(sb_go_idle), .o_beat(sb_beat), .o_cyc(sb_cyc),
@@ -1293,6 +1302,7 @@ module core
             assign sb_ready = 1'b1;
             assign sb_empty = 1'b1;
             assign sb_match = 1'b0;
+            assign sb_match1 = 1'b0;
             assign sb_go    = 1'b0;
             assign sb_go_idle = 1'b0;
             assign sb_beat  = 1'b0;
@@ -1314,6 +1324,7 @@ module core
             qv_dc #(.LINES(DC_LINES), .WORDS(DC_WORDS)) dc0 (
                 .clk(clk), .rst(rst),
                 .i_addr(sb_match_addr), .o_hit(dc_hit), .o_dat(dc_dat), .o_busy(dc_busy),
+                .o_hit1(dc_hit1), .o_dat1(dc_dat1),
                 .i_fill_req(dc_fill_req), .o_fill(dc_fill), .o_fill_dat(dc_fill_dat), .o_fill_err(dc_fill_err),
                 .i_wr(sb_beat && wb_mem_ack_i && !wb_mem_err_i), .i_wr_addr(sb_raddr), .i_wr_sel(sb_rsel),
                 .i_wr_dat(sb_rdat),
@@ -1326,6 +1337,8 @@ module core
         end else begin : g_nodc
             assign dc_busy     = 1'b0;
             assign dc_hit      = 1'b0;
+            assign dc_hit1     = 1'b0;
+            assign dc_dat1     = 64'b0;
             assign dc_dat      = 64'b0;
             assign dc_cyc      = 1'b0;
             assign dc_addr     = 29'b0;

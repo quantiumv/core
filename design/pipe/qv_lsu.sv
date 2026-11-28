@@ -229,7 +229,12 @@ module qv_lsu #(
     input  logic                             i_dc_fill = 1'b0,
     input  logic [63:0]                      i_dc_fill_dat = 64'b0,
     input  logic                             i_dc_fill_err = 1'b0,
-    output logic                             o_dc_inv
+    output logic                             o_dc_inv,
+    // (W3c) for a second engine and its queue (see below)
+    output logic                             o_avail,
+    output logic                             o_pa_plain,
+    output logic                             o_port_want,
+    output logic                             o_drive
 );
     import qv_pkg::*;
 
@@ -381,6 +386,14 @@ module qv_lsu #(
     assign o_head_started = (start && !early) || (in_bus && !early_q && !fill_q);   // a refill reads RAM: not one
     assign o_in_bus       = in_bus;
     assign o_bus_busy     = start_raw || dc_miss || in_bus;    // the walker waits while this is high
+    // (W3c) for the queue and the other engine: this engine could take an op now; it holds a plain RAM access whose
+    // physical address is known (o_sb_addr); it would use the port now, before any hold-off (so the other engine's
+    // hold reads no hold of this one's: no loop); it drives the port now (ack-free, for the port mux)
+    assign o_avail        = ((state_q == S_IDLE) || handoff) && !i_flush;
+    assign o_pa_plain     = ((state_q == S_WAIT_HEAD) || (state_q == S_BUS)) && pa_valid && pa_in_window && !atomic_q
+                            && !misaligned_q && !i_pmp_bypass;
+    assign o_port_want    = start_raw || (dc_go && !i_dc_hit && !i_dc_busy);
+    assign o_drive        = start || (in_bus && !fill_q);
 
     // A response in the start cycle can't happen (every slave answers a
     // cycle later at the earliest), so bus completion is only from BUS.

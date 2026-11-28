@@ -61,6 +61,8 @@ module qv_sb #(
     // a load at the ROB head asks whether a store to its dword is still buffered
     input  logic [31:3] i_match_addr,
     output logic        o_match,
+    input  logic [31:3] i_match_addr1 = '0,     // (W3c) the second memory engine's
+    output logic        o_match1,
 
     // the memory port
     input  logic        i_lsu_busy,    // an LSU access is on the bus or ready to start this cycle (YIELD_READY)
@@ -104,6 +106,11 @@ module qv_sb #(
         o_match = 1'b0;
         for (int i = 0; i < DEPTH; i++)
             if (v_q[i] && addr_q[i] == i_match_addr) o_match = 1'b1;
+    end
+    always_comb begin
+        o_match1 = 1'b0;
+        for (int i = 0; i < DEPTH; i++)
+            if (v_q[i] && addr_q[i] == i_match_addr1) o_match1 = 1'b1;
     end
 
     // ---------------- the drain ----------------

@@ -40,6 +40,11 @@ module qv_dc #(
     output logic        o_hit,
     output logic [63:0] o_dat,
     output logic        o_busy,                 // a refill is in progress
+    // (W3c) the second memory engine's lookup, and which address a refill is for (1: i_addr1)
+    input  logic [31:3] i_addr1 = '0,
+    output logic        o_hit1,
+    output logic [63:0] o_dat1,
+    input  logic        i_fill_sel1 = 1'b0,
 
     // refill
     input  logic        i_fill_req,
@@ -81,6 +86,12 @@ module qv_dc #(
     wire [TW-1:0] l_tag  = i_addr[31:OB+IW];
     assign o_hit = valid_q[l_idx] && (tag_q[l_idx] == l_tag);
     assign o_dat = data_q[l_idx][l_word];
+    wire [IW-1:0] l1_idx  = i_addr1[OB+IW-1:OB];
+    wire [WW-1:0] l1_word = i_addr1[OB-1:3];
+    wire [TW-1:0] l1_tag  = i_addr1[31:OB+IW];
+    assign o_hit1 = valid_q[l1_idx] && (tag_q[l1_idx] == l1_tag);
+    assign o_dat1 = data_q[l1_idx][l1_word];
+    wire [31:3]   f_rq    = i_fill_sel1 ? i_addr1 : i_addr;     // the address a refill request is for
 
     // ---------------- refill ----------------
     logic              busy_q, beat_q, kill_q;
@@ -137,11 +148,11 @@ module qv_dc #(
                     busy_q             <= 1'b1;
                     beat_q             <= 1'b1;
                     kill_q             <= 1'b0;
-                    f_line_q           <= i_addr[31:OB];
-                    f_word_q           <= i_addr[OB-1:3];
+                    f_line_q           <= f_rq[31:OB];
+                    f_word_q           <= f_rq[OB-1:3];
                     f_beat_q           <= '0;
-                    valid_q[i_addr[OB+IW-1:OB]] <= 1'b0;      // whatever the index held is rewritten
-                    tag_q[i_addr[OB+IW-1:OB]]   <= i_addr[31:OB+IW];
+                    valid_q[f_rq[OB+IW-1:OB]] <= 1'b0;      // whatever the index held is rewritten
+                    tag_q[f_rq[OB+IW-1:OB]]   <= f_rq[31:OB+IW];
                 end
             end else begin
                 if (inv_f || snoop_f) kill_q <= 1'b1;
