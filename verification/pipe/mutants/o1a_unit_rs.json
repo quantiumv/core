@@ -20,22 +20,22 @@
  "mutants": [
   {
    "name": "no dispatch-cycle capture (operand a)",
-   "old": "x      = i_push_e;\n            x.a    = qv_opnd_wake(x.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);",
+   "old": "x      = i_push_e;\n            x.a    = qv_opnd_wake(x.a, bus);",
    "new": "x      = i_push_e;"
   },
   {
    "name": "no dispatch-cycle capture (operand c)",
-   "old": "x.c    = qv_opnd_wake(x.c, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);\n            n_e[j] = x;\n            n_v[j] = 1'b1;\n        end\n        // (O4)",
+   "old": "x.c    = qv_opnd_wake(x.c, bus);\n            n_e[j] = x;\n            n_v[j] = 1'b1;\n        end\n        // (O4)",
    "new": "n_e[j] = x;\n            n_v[j] = 1'b1;\n        end\n        // (O4)"
   },
   {
    "name": "a waiting entry's operand b never wakes",
-   "old": "x      = e_q[i];\n                x.a    = qv_opnd_wake(x.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);\n                x.b    = qv_opnd_wake(x.b, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);",
-   "new": "x      = e_q[i];\n                x.a    = qv_opnd_wake(x.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);"
+   "old": "x      = e_q[i];\n                x.a    = qv_opnd_wake(x.a, bus);\n                x.b    = qv_opnd_wake(x.b, bus);",
+   "new": "x      = e_q[i];\n                x.a    = qv_opnd_wake(x.a, bus);"
   },
   {
    "name": "ready ignores operand c",
-   "old": "&& (x.c.rdy || qv_opnd_byp(x.c, i_wb, i_wbp, i_wbl, i_wbf, BYPASS_EN, LSU_BYPASS));",
+   "old": "&& (x.c.rdy || qv_opnd_byp(x.c, bus, BM));",
    "new": ";"
   },
   {

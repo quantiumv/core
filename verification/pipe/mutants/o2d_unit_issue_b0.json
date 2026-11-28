@@ -21,8 +21,8 @@
  "mutants": [
   {
    "name": "the bypass ignores BYPASS_EN",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opa = i_wbl.value;\n",
-   "new": "            else if (LSU_BYPASS && i_wbl.valid && i_wbl.tag == p1_tag) opa = i_wbl.value;\n"
+   "old": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);",
+   "new": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM | (LSU_BYPASS ? QV_BM_LSU : '0));"
   }
  ]
 }

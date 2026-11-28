@@ -22,58 +22,58 @@
  "mutants": [
   {
    "name": "the ALU/BRU bus wakes nothing",
-   "old": "if (wb.valid && wb.tag == o.tag)        begin n.rdy = 1'b1; n.value = wb.value;  end\n                else if",
-   "new": "if (1'b0) begin end\n                else if"
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << QV_BI_ALU)));"
   },
   {
    "name": "the LSU bus wakes nothing",
-   "old": "else if (wbl.valid && wbl.tag == o.tag) begin n.rdy = 1'b1; n.value = wbl.value; end",
-   "new": ""
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_BM_LSU));"
   },
   {
    "name": "the divider's bus wakes nothing",
-   "old": "else if (wbd.valid && wbd.tag == o.tag) begin n.rdy = 1'b1; n.value = wbd.value; end",
-   "new": ""
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << QV_BI_DIV)));"
   },
   {
    "name": "the FPU's bus wakes nothing",
-   "old": "else if (wbf.valid && wbf.tag == o.tag) begin n.rdy = 1'b1; n.value = wbf.value; end",
-   "new": ""
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_BM_FPU));"
   },
   {
    "name": "the commit bus wakes nothing",
-   "old": "if (wbc.valid && wbc.tag == o.tag) begin\n                n.rdy = 1'b1; n.value = wbc.value;",
-   "new": "if (1'b0) begin\n                n.rdy = 1'b1; n.value = wbc.value;"
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? '0 : (QV_BM_ALL & ~QV_BM_CMT));"
   },
   {
    "name": "a late operand wakes on a unit's writeback",
-   "old": "end else if (!o.late) begin",
-   "new": "end else begin"
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, QV_BM_ALL);"
   },
   {
    "name": "a late operand is taken off a same-cycle bypass",
-   "old": "return !o.late && bypass_en && (",
-   "new": "return bypass_en && ("
+   "old": "return !o.late && (qv_bus_hit(b, o.tag, m) != '0);",
+   "new": "return (qv_bus_hit(b, o.tag, m) != '0);"
   },
   {
-   "name": "the same-cycle value is taken off the LSU bus first",
-   "old": "if (wb.valid && wb.tag == o.tag)   return wb.value;",
-   "new": "if (wbl.valid && wbl.tag == o.tag) return wbl.value;"
+   "name": "the same-cycle value is not taken off ALU port 0",
+   "old": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));",
+   "new": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << QV_BI_ALU)));"
   },
   {
    "name": "port 1's bus wakes nothing",
-   "old": "                else if (wbp.valid && wbp.tag == o.tag) begin n.rdy = 1'b1; n.value = wbp.value; end\n",
-   "new": ""
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << (QV_BI_ALU + 1))));"
   },
   {
    "name": "port 1's bus is no same-cycle source",
-   "old": " || (wbp.valid && wbp.tag == o.tag)\n",
-   "new": "\n"
+   "old": "return !o.late && (qv_bus_hit(b, o.tag, m) != '0);",
+   "new": "return !o.late && (qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << (QV_BI_ALU + 1))) != '0);"
   },
   {
    "name": "port 1's same-cycle value is not taken",
-   "old": "        if (wbp.valid && wbp.tag == o.tag) return wbp.value;\n",
-   "new": ""
+   "old": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));",
+   "new": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << (QV_BI_ALU + 1))));"
   },
   {
    "name": "MULHU counts as no multiply",

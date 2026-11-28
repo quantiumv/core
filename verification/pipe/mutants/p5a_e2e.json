@@ -60,8 +60,8 @@
   {
    "name": "ROB takes port 3 during a flush",
    "file": "qv_rob.sv",
-   "old": "if (i_wb3.valid && !i_flush) begin",
-   "new": "if (i_wb3.valid) begin",
+   "old": "if (wb_v[i] && !i_flush) begin",
+   "new": "if (wb_v[i] && (!i_flush || i == QV_BI_DIV)) begin",
    "equivalent": true,
    "why": "allocation clears complete_q and every flush empties the ROB, so a completion arriving in a flush cycle is never observed; qv_exu_div masks it too"
   },

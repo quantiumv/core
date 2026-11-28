@@ -20,28 +20,28 @@
  "mutants": [
   {
    "name": "a late operand wakes on a unit's writeback",
-   "old": "end else if (!o.late) begin",
-   "new": "end else begin"
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, QV_BM_ALL);"
   },
   {
    "name": "no same-cycle source off the LSU's writeback",
-   "old": "|| (lsu_bypass && wbl.valid && wbl.tag == o.tag));",
-   "new": ");"
+   "old": "return !o.late && (qv_bus_hit(b, o.tag, m) != '0);",
+   "new": "return !o.late && (qv_bus_hit(b, o.tag, m & ~QV_BM_LSU) != '0);"
   },
   {
-   "name": "the same-cycle value is taken off the LSU's writeback first",
-   "old": "if (wb.valid && wb.tag == o.tag)   return wb.value;",
-   "new": "if (wbl.valid && wbl.tag == o.tag) return wbl.value;"
+   "name": "the same-cycle value is not taken off ALU port 0",
+   "old": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));",
+   "new": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << QV_BI_ALU)));"
   },
   {
    "name": "the divider's writeback wakes nothing",
-   "old": "else if (wbd.valid && wbd.tag == o.tag) begin n.rdy = 1'b1; n.value = wbd.value; end",
-   "new": ""
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << QV_BI_DIV)));"
   },
   {
    "name": "the commit bus wakes nothing",
-   "old": "if (wbc.valid && wbc.tag == o.tag) begin\n                n.rdy = 1'b1; n.value = wbc.value;",
-   "new": "if (1'b0) begin\n                n.rdy = 1'b1; n.value = wbc.value;"
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? '0 : (QV_BM_ALL & ~QV_BM_CMT));"
   }
  ]
 }

@@ -20,38 +20,38 @@
  "mutants": [
   {
    "name": "no bypass for rs1",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opa = i_wbl.value;\n",
-   "new": ""
+   "old": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);",
+   "new": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM & ~QV_BM_LSU);"
   },
   {
    "name": "no bypass for rs2",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p2_tag) opb = i_wbl.value;\n",
-   "new": ""
+   "old": "    wire [QV_NB-1:0] byp2 = qv_bus_hit(bus, p2_tag, BM);",
+   "new": "    wire [QV_NB-1:0] byp2 = qv_bus_hit(bus, p2_tag, BM & ~QV_BM_LSU);"
   },
   {
    "name": "no bypass for rs3",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p3_tag) opc = i_wbl.value;\n",
-   "new": ""
+   "old": "    wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F);",
+   "new": "    wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F & ~QV_BM_LSU);"
   },
   {
    "name": "rs1 bypass ignores the tag",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opa = i_wbl.value;\n",
-   "new": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid) opa = i_wbl.value;\n"
+   "old": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);",
+   "new": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM) | (BM & QV_BM_LSU & {QV_NB{i_wbl.valid}});"
   },
   {
    "name": "rs2 bypass from another producer's tag",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p2_tag) opb = i_wbl.value;\n",
-   "new": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opb = i_wbl.value;\n"
+   "old": "    wire [QV_NB-1:0] byp2 = qv_bus_hit(bus, p2_tag, BM);",
+   "new": "    wire [QV_NB-1:0] byp2 = (qv_bus_hit(bus, p2_tag, BM) & ~QV_BM_LSU) | (qv_bus_hit(bus, p1_tag, BM) & QV_BM_LSU);"
   },
   {
    "name": "rs3 bypass ignores valid",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p3_tag) opc = i_wbl.value;\n",
-   "new": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.tag == p3_tag) opc = i_wbl.value;\n"
+   "old": "    wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F);",
+   "new": "    wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F) | (BM_F & QV_BM_LSU & {QV_NB{i_wbl.tag == p3_tag}});"
   },
   {
    "name": "rs1 bypass takes the wrong value",
-   "old": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opa = i_wbl.value;\n",
-   "new": "            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opa = ~i_wbl.value;\n"
+   "old": "            else if (byp1 != '0)                                   opa = qv_bus_val(bus, byp1);",
+   "new": "            else if (byp1 != '0)                                   opa = byp1[QV_BI_LSU] ? ~i_wbl.value : qv_bus_val(bus, byp1);"
   }
  ]
 }

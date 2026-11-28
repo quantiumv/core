@@ -71,14 +71,14 @@
    "new": "o_alu1_req.valid = 1'b0;"
   },
   {
-   "name": "a waiting entry ignores port 1's bus",
-   "old": "x.a    = qv_opnd_wake(x.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);",
-   "new": "x.a    = qv_opnd_wake(x.a, i_wb, '0, i_wbl, i_wbd, i_wbf, i_wbc);"
+   "name": "the station ignores port 1's bus",
+   "old": "    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);",
+   "new": "    assign bus = qv_mkbus(i_wb, '0, i_wbl, i_wbd, i_wbf, i_wbc);"
   },
   {
    "name": "ready ignores port 1's same-cycle result for operand b",
-   "old": "qv_opnd_byp(x.b, i_wb, i_wbp, i_wbl, i_wbf, BYPASS_EN, LSU_BYPASS)",
-   "new": "qv_opnd_byp(x.b, i_wb, '0, i_wbl, i_wbf, BYPASS_EN, LSU_BYPASS)"
+   "old": "qv_opnd_byp(x.b, bus, BM)",
+   "new": "qv_opnd_byp(x.b, bus, BM & ~QV_NB'(1 << (QV_BI_ALU + 1)))"
   }
  ]
 }
