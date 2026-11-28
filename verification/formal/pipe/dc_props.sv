@@ -12,7 +12,10 @@
  * one (it answers a beat that was on the bus, unanswered, the cycle before), answers a beat of A with A's dword
  * (before that cycle's write), and answers anything else freely, ack and err together included.
  *
- *   - every valid copy of A equals memory, and so does a hit on A (so: no hit on an invalid line, no install after a
+ * (W3c) The second lookup (the second memory engine's, i_addr1) reads the same lines, and a refill takes its line from
+ * whichever lookup asks (i_fill_sel1): both are free here.
+ *
+ *   - every valid copy of A equals memory, and so does a hit on A through either lookup (so: no hit on an invalid line, no install after a
  *     snoop to the line or an error, no install of a
  *     line whose dwords changed while it was read, an update merged into the right dword, nothing written into a
  *     line that does not hold the address);
@@ -25,7 +28,9 @@ module dc_props (
     input logic         clk,
     input logic         rst,
     input logic [31:3]  addr,          // the LSU's lookup / refill address
+    input logic [31:3]  addr1,         // (W3c) the second engine's
     input logic         fill_req,
+    input logic         fill_sel1,     // (W3c) the refill is the second engine's
     input logic         wr, inv, snoop,
     input logic [31:3]  wr_addr, inv_addr, snoop_addr,
     input logic [7:0]   wr_sel,
@@ -44,13 +49,14 @@ module dc_props (
     localparam int IW = $clog2(LINES);
     localparam int OB = 3 + WW;
 
-    logic        hit, busy, fill, fill_err, beat;
-    logic [63:0] hdat, fill_dat;
+    logic        hit, hit1, busy, fill, fill_err, beat;
+    logic [63:0] hdat, hdat1, fill_dat;
     logic [31:3] baddr;
 
     qv_dc #(.LINES(LINES), .WORDS(WORDS)) dut (
         .clk(clk), .rst(rst),
         .i_addr(addr), .o_hit(hit), .o_dat(hdat), .o_busy(busy),
+        .i_addr1(addr1), .o_hit1(hit1), .o_dat1(hdat1), .i_fill_sel1(fill_sel1),
         .i_fill_req(fill_req), .o_fill(fill), .o_fill_dat(fill_dat), .o_fill_err(fill_err),
         .i_wr(wr), .i_wr_addr(wr_addr), .i_wr_sel(wr_sel), .i_wr_dat(wr_dat),
         .i_inv(inv), .i_inv_addr(inv_addr), .i_snoop(snoop), .i_snoop_addr(snoop_addr),
@@ -76,8 +82,10 @@ module dc_props (
     reg  [63:0]  f_got;                        // what the requested beat read
     reg          f_got_v;
     reg          f_err;
+    reg          f_sel1;                       // (W3c) the refill was the second lookup's
     wire         resp = p_out && (ack || err);
     wire [31:3]  rd_a = {f_line, f_n[WW-1:0]};
+    wire [31:3]  rq_a = fill_sel1 ? addr1 : addr;     // the address a refill request names
 
     always @(posedge clk) begin
         init   <= 1'b0;
@@ -92,8 +100,9 @@ module dc_props (
         if (rst) begin
             f_on <= 1'b0;
         end else begin
+            if (!busy && fill_req) f_sel1 <= fill_sel1;
             if (!busy && fill_req) begin
-                f_on <= 1'b1; f_line <= addr[31:OB]; f_word <= addr[OB-1:3]; f_n <= '0; f_got_v <= 1'b0; f_err <= 1'b0;
+                f_on <= 1'b1; f_line <= rq_a[31:OB]; f_word <= rq_a[OB-1:3]; f_n <= '0; f_got_v <= 1'b0; f_err <= 1'b0;
             end
             if (f_on && resp) begin
                 if (f_n[WW-1:0] == f_word && !err) begin f_got <= dat; f_got_v <= 1'b1; end
@@ -127,6 +136,7 @@ module dc_props (
             // every valid copy of A is memory's, and a lookup of A that hits (no refill running) returns it
             if (dut.valid_q[iA] && dut.tag_q[iA] == A[31:OB+IW]) assert (dut.data_q[iA][wA] == mem_a);
             if (hit && addr == A && !busy) assert (hdat == mem_a);
+            if (hit1 && addr1 == A && !busy) assert (hdat1 == mem_a);
             // the beats
             assert (busy == f_on);
             if (f_on) assert (f_n < (WW+1)'(WORDS) && !f_err);                   // lemmas: the count, no error yet
@@ -165,6 +175,9 @@ module dc_props (
         if (!rst && !init) begin
             cover (fill && !fill_err && dut.valid_q[dut.f_idx] == 1'b0);       // a refill ends
             cover (hit && dut.valid_q[iA] && addr == A);                        // A hits after its refill
+            cover (hit1 && addr1 == A && addr != A);                            // (W3c) A hits on the second lookup
+            cover (fill && !fill_err && {f_line, f_word} == A && fill_dat == mem_a && dut.valid_q[iA] == 1'b0
+                   && f_sel1);                                                  // (W3c) the second engine's refill
             cover (busy && snoop && snoop_addr[31:OB] == f_line);               // a snoop meets a refill
             cover (fill && fill_err);                                           // a refill errs
             cover (wr && dut.valid_q[iA] && wr_addr == A);                      // an update merges into A's line

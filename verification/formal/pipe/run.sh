@@ -53,6 +53,12 @@
 #   2 x 2, bmc4 at 4 x 4; --mutants: a hit on an invalid line, an install after a snoop or an error, an update that
 #   writes a line not holding its address or ignores its byte select, a snoop or an invalidation ignored, cyc held into
 #   the response cycle, the beats out of order, the answer from the wrong beat, an error that does not end the refill.
+#   (W3c) lsq2.sby (qv_lsq2 between a ROB model and two model engines): bmc and cover at depth 2 and 4; dc.sby's
+#   second lookup; --mutants: the cross-engine rule ignored or blind to the dword, a match that is not age-filtered,
+#   both engines steered to slot 0, a kill that leaves an engine's record, a barrier ignored, a second retirement's
+#   result without the copy in flight or from the wrong entry, the age compare inverted, two takes counted as one,
+#   a completion that is not marked done, a killed op offered; for the D$ a second-lookup hit on
+#   an invalid line or with the wrong dword, a refill that ignores the second lookup's request.
 set -u
 cd "$(dirname "$0")" || exit 1
 HERE=$(pwd)
@@ -82,6 +88,8 @@ for task in prove_16 bmc_16 cover_16 prove_16s; do run_task fetch $task; done
 run_task dc bmc4
 # the load/store queue with the engine (lsq.sby): bounded only, no k-induction (see lsq_props.sv)
 for task in bmc cover opw opw_cover; do run_task lsq $task; done
+# (W3c) the queue for two engines, with model engines (lsq2.sby): bounded, at depth 2 and 4
+for task in bmc cover d4_bmc d4_cover; do run_task lsq2 $task; done
 
 if [ "${1:-}" == "--mutants" ]; then
     T=$(mktemp -d)
@@ -284,6 +292,24 @@ EOF
     multi_mutant lsu_killed_writes_back lsq.sby  qv_lsu   "s/        if (killed) o_wb.valid = 1'b0;//"
     multi_mutant lsq_killed_offered     lsq.sby  qv_lsq   "s/        if (i_kill_vec\[o_eng_req.tag\]) o_eng_req.valid = 1'b0;.*//"
     multi_mutant lsq_no_rollback        lsq.sby  qv_lsq   "s/                tail_q <= keep_tail;//"
+    # (W3c) the queue for two engines
+    multi_mutant lsq2_cross_ignored     lsq2.sby qv_lsq2 's/wire x_ok0 = .*/wire x_ok0 = 1'"'"'b1;/'
+    multi_mutant lsq2_cross_same_dword  lsq2.sby qv_lsq2 's/(i_eng0_plain \&\& (i_eng0_addr != i_eng1_addr))/(i_eng0_plain)/'
+    multi_mutant lsq2_match_no_age      lsq2.sby qv_lsq2 's/phit0\[i\] = done_q\[i\] \&\& ({1.b0, pos} < pos0) \&\& /phit0[i] = done_q[i] \&\& /'
+    multi_mutant lsq2_steer_both_s0     lsq2.sby qv_lsq2 's/wire e1_s0 = i_eng1_avail \&\& !i_eng0_avail;/wire e1_s0 = i_eng1_avail;/'
+    multi_mutant lsq2_kill_keeps_engine lsq2.sby qv_lsq2 's/if (ev_q\[0\] \&\& !t0 \&\& pos0 >= keep) ev_q\[0\] <= 1.b0;//'
+    multi_mutant lsq2_bar_ignored       lsq2.sby qv_lsq2 's/assign o_eng1_early = ev_q\[1\] \&\& !bar_q\[ep1_i\] \&\& /assign o_eng1_early = ev_q[1] \&\& /'
+    multi_mutant lsq2_head1_no_copy     lsq2.sby qv_lsq2 's/assign o_head1_res = (copy_q\[0\] \&\& cidx_q\[0\] == head1_i)/assign o_head1_res = (1'"'"'b0)/'
+    multi_mutant lsq2_pop2_index        lsq2.sby qv_lsq2 's/h2_i    = pop ? head1_i : head_i;/h2_i    = head1_i;/'
+    multi_mutant lsq2_older_inverted    lsq2.sby qv_lsq2 's/wire        older0 = (pos0 < pos1);/wire        older0 = (pos0 > pos1);/'
+    # (slot 1 offered without slot 0 needs operands that wait, which lsq2_props does not model: w3c_unit_lsq2_opw kills it)
+    multi_mutant lsq2_send_by_one       lsq2.sby qv_lsq2 's/send_q <= send_q + sends;/send_q <= send_q + 1'"'"'b1;/'
+    multi_mutant lsq2_done_lost         lsq2.sby qv_lsq2 's/if (c1) begin done_q\[ep1_i\] <= 1.b1; /if (c1) begin /'
+    multi_mutant lsq2_killed_offered    lsq2.sby qv_lsq2 's/        if (i_kill_vec\[s0.tag\]) s0.valid = 1.b0;//'
+    # (W3c) the D$'s second lookup
+    mutant dc_hit1_invalid     dc 's/assign o_hit1 = valid_q\[l1_idx\] \&\& (tag_q\[l1_idx\] == l1_tag);/assign o_hit1 = (tag_q[l1_idx] == l1_tag);/'
+    mutant dc_fill_sel1_lost   dc 's/wire \[31:3\]   f_rq    = i_fill_sel1 ? i_addr1 : i_addr;/wire [31:3]   f_rq    = i_addr;/'
+    mutant dc_dat1_wrong_word  dc 's/assign o_dat1 = data_q\[l1_idx\]\[l1_word\];/assign o_dat1 = data_q[l1_idx][0];/'
     # (O8b) the window aligner against its model fetch buffer
     multi_mutant align2_joins_faulted   align2.sby qv_align2 's/wire        nseq  = i_buf1_valid \&\& !i_buf_hint \&\& !i_buf_err \&\& !i_buf1_err;/wire        nseq  = i_buf1_valid \&\& !i_buf_hint \&\& !i_buf_err;/'
     multi_mutant align2_cross_half      align2.sby qv_align2 "s/raw = {hw8(d0, d1, p + 3'd1), h};/raw = {hw8(d0, d1, p), h};/"
