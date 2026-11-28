@@ -39,23 +39,32 @@ module core_dc_tb;
     int   dc_done_n = 0, dc_miss_n = 0;
     always @(posedge clk) if (!rst) begin
         if (debug_mode && core0.dc_busy) inv_ok = 1'b0;
-        if (core0.dc_busy && core0.lsu0.wb_mem_cyc_o) inv_ok = 1'b0;
+        if (core0.dc_busy && (core0.lsu0.wb_mem_cyc_o || e1_cyc)) inv_ok = 1'b0;
         if (core0.lsu0.done_dc) dc_done_n = dc_done_n + 1;
         if (core0.lsu0.dc_miss) dc_miss_n = dc_miss_n + 1;
+        if (e1_done_dc) dc_done_n = dc_done_n + 1;                  // (W3c) the second engine
+        if (e1_dc_miss) dc_miss_n = dc_miss_n + 1;
     end
     // a hit that completes in the cycle right after the LSU took it (the done check first: a handoff takes the next
     // op in that same cycle)
     int   acc_cyc_t [0:(1 << qv_pkg::QV_ROB_TAG_W) - 1];       // by tag
+    // (W3c: with two engines the hit may be taken while the other engine refills, and then completes in the cycle
+    // after the refill's last beat instead)
     logic lat1_seen = 1'b0;
+    int   fill_cyc = -2;
     always @(posedge clk) if (!rst) begin
-        if (core0.lsu0.done_dc && acc_cyc_t[core0.lsu0.tag_q] == cyc_n - 1) lat1_seen = 1'b1;
+        if (core0.lsu0.done_dc && (acc_cyc_t[core0.lsu0.tag_q] == cyc_n - 1 || (MEM_ENG > 1 && fill_cyc == cyc_n - 1)))
+            lat1_seen = 1'b1;
+        if (e1_done_dc && (acc_cyc_t[e1_tag_q] == cyc_n - 1 || fill_cyc == cyc_n - 1)) lat1_seen = 1'b1;
+        if (core0.dc_fill) fill_cyc = cyc_n;
         if (core0.lsu0.accept) acc_cyc_t[core0.lsu0.i_req.tag] = cyc_n;
+        if (e1_accept) acc_cyc_t[e1_req_tag] = cyc_n;
     end
 
     logic ev_armed = 1'b0, ev_irq = 1'b0, ev_halt = 1'b0, ev_hit = 1'b0;
     int   halt_show_cyc = -1;
     always @(posedge clk) if (!rst) begin
-        if (ev_armed && (DC_ON ? core0.dc_busy : core0.lsu0.in_bus)) begin
+        if (ev_armed && (DC_ON ? core0.dc_busy : (core0.lsu0.in_bus || e1_in_bus))) begin
             if (ev_irq)  mtip <= 1'b1;
             if (ev_halt) halt_req <= 1'b1;
             ev_armed <= 1'b0;
@@ -150,8 +159,10 @@ module core_dc_tb;
             check($sformatf("X: 0x1018 load %0d", k), x(10 + k), init_word(32'h1018 >> 3));
             check($sformatf("X: 0x1818 load %0d", k), x(16 + k), init_word(32'h1818 >> 3));
         end
-        if (DC_ON) check("X: every load refilled its line (12 refills)",
-                         64'(nreads(32'h1000, 32'h1020) + nreads(32'h1800, 32'h1820)), 64'd48);
+        // (W3c: with two engines the next load to a line hits it before the other engine's refill evicts it)
+        if (DC_ON) check(MEM_ENG > 1 ? "X: every pair of loads refilled its line (6 refills)"
+                                     : "X: every load refilled its line (12 refills)",
+                         64'(nreads(32'h1000, 32'h1020) + nreads(32'h1800, 32'h1820)), MEM_ENG > 1 ? 64'd24 : 64'd48);
 
         // ===== I: an interrupt raised while a refill is on the bus =====
         prologue();

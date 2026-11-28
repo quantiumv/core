@@ -29,6 +29,10 @@
  * instance (ALU_PORTS 2) checks the port rules: branches and multiplies only on port 0, port 1 for a ready plain
  * ALU uop that got no port 0, a dependent slot 1 still into the station.
  *
+ * MEM2 (W3c): a fifth probe instance (two memory engines) checks the memory pairs: two memory ops pair with room for
+ * two in the queue (slot 0's on the first port, slot 1's on the second, with its own operands), split with room for
+ * one, and a single memory op in slot 1 still takes the first port.
+ *
  * Run once per configuration via -P overrides (BYPASS_EN, ROB_DEPTH, RS_DEPTH, CSR_LATE, COMMIT_W, ALU_PORTS, SEED).
  */
 module qv_dispatch2_tb #(
@@ -448,7 +452,10 @@ module qv_dispatch2_tb #(
     // and nothing is in the way but the rules. pr: a station of 4 and the queue's waiting (LSQ_WAIT); pr0: neither;
     // prs: a SERIALIZE build.
     uop_t    p_u0, p_u1;
-    logic    p_v1, p_ready, p_ready2, p_pb, p_lsu_free;
+    logic    p_v1, p_ready, p_ready2, p_pb, p_lsu_free, p_lsu_free2;
+    logic    prm_issue, prm_issue2;
+    fu_req_t prm_lsu, prm_lsu1;
+    rs_opnd_t prm_lsu_opa, prm_lsu_opb, prm_lsu_opa1, prm_lsu_opb1;
     logic    pr_issue, pr_issue2, pr0_issue, pr0_issue2, prs_issue, prs_issue2;
     fu_req_t pr_alu, pr_bru, pr_lsu, pr_div, pr0_alu, pr0_bru, pr0_lsu;
     logic    pr2_issue, pr2_issue2;
@@ -510,6 +517,25 @@ module qv_dispatch2_tb #(
         .o_alloc2_valid(), .o_alloc2_pc(), .o_alloc2_raw(), .o_alloc2_rd(), .o_alloc2_rd_wen(), .o_alloc2_next_pc(),
         .o_alloc2_ctrl(), .i_alloc_tag1(QV_ROB_TAG_W'(2)), .i_alloc_ready2(p_ready2),
         .o_src0_a(), .o_src0_b(), .o_src1_a(), .o_src1_b(), .o_alu1_req(pr2_alu1)
+    );
+    qv_issue #(.BYPASS_EN(1'b1), .RS_DEPTH(4), .LSQ_WAIT(1'b1), .DISPATCH_W(2), .MEM2(1'b1)) prm (
+        .clk(clk), .rst(1'b1), .i_flush(1'b0),
+        .i_uop_valid(1'b1), .i_uop(p_u0), .o_issue(prm_issue),
+        .o_rs1_sel(), .o_rs2_sel(), .i_rs1_data(64'd0), .i_rs2_data(64'd0),
+        .o_alloc_valid(), .o_alloc_pc(), .o_alloc_raw(), .o_alloc_rd(), .o_alloc_rd_wen(), .o_alloc_next_pc(),
+        .o_alloc_ctrl(), .i_alloc_tag(QV_ROB_TAG_W'(1)), .i_alloc_ready(p_ready), .i_rob_empty(1'b1),
+        .o_lookup1_tag(), .i_lookup1_complete(1'b0), .i_lookup1_value(64'd0),
+        .o_lookup2_tag(), .i_lookup2_complete(1'b0), .i_lookup2_value(64'd0),
+        .o_lookup3_tag(), .o_frs1_sel(), .o_frs2_sel(), .o_frs3_sel(), .o_fpu_req(),
+        .i_wb('0), .o_alu_req(), .o_bru_req(), .o_lsu_req(prm_lsu), .o_lsu_opa(prm_lsu_opa), .o_lsu_opb(prm_lsu_opb),
+        .i_lsu_free(p_lsu_free), .o_div_req(), .i_div_free(1'b1),
+        .o_lsu_req1(prm_lsu1), .o_lsu_opa1(prm_lsu_opa1), .o_lsu_opb1(prm_lsu_opb1), .i_lsu_free2(p_lsu_free2),
+        .i_commit_valid(1'b0), .i_commit_rd(5'd0), .i_commit_rd_wen(1'b0), .i_commit_tag('0),
+        .i_uop1_valid(p_v1), .i_uop1(p_u1), .i_pb_active(p_pb), .o_issue2(prm_issue2),
+        .o_rs1b_sel(), .o_rs2b_sel(), .o_lookup4_tag(), .o_lookup5_tag(),
+        .o_alloc2_valid(), .o_alloc2_pc(), .o_alloc2_raw(), .o_alloc2_rd(), .o_alloc2_rd_wen(), .o_alloc2_next_pc(),
+        .o_alloc2_ctrl(), .i_alloc_tag1(QV_ROB_TAG_W'(2)), .i_alloc_ready2(p_ready2),
+        .o_src0_a(), .o_src0_b(), .o_src1_a(), .o_src1_b()
     );
     qv_issue #(.SERIALIZE(1'b1), .BYPASS_EN(1'b1), .RS_DEPTH(4), .DISPATCH_W(2)) prs (
         .clk(clk), .rst(1'b1), .i_flush(1'b0),
@@ -613,6 +639,7 @@ module qv_dispatch2_tb #(
 
     task automatic probe_set(input uop_t u0, input uop_t u1);
         p_u0 = u0; p_u1 = u1; p_v1 = 1'b1; p_ready = 1'b1; p_ready2 = 1'b1; p_pb = 1'b0; p_lsu_free = 1'b1;
+        p_lsu_free2 = 1'b1;
         #1;
     endtask
     // pr's slot 1 went into its station
@@ -772,6 +799,35 @@ module qv_dispatch2_tb #(
         probe_set(p_alu(5'd3, 5'd1, 5'd2), p_ld(5'd4, 5'd1, 1'b0));
         check("Q8: two ports: ALU+LD: the load to the LSU, port 1 idle",
               {63'b0, pr2_issue2 && pr2_alu.valid && !pr2_alu1.valid}, 64'd1);
+        // (W3c) two memory engines: prm
+        probe_set(p_ld(5'd3, 5'd1, 1'b0), p_ld(5'd4, 5'd2, 1'b0));
+        check("M1: LD+LD pair, each on its own port",
+              {63'b0, prm_issue2 && prm_lsu.valid && prm_lsu.tag == QV_ROB_TAG_W'(1) && prm_lsu1.valid
+                      && prm_lsu1.tag == QV_ROB_TAG_W'(2) && prm_lsu_opa.rdy && prm_lsu_opa1.rdy}, 64'd1);
+        p_lsu_free2 = 1'b0; #1;
+        check("M1: room for one: LD+LD splits", {63'b0, prm_issue && !prm_issue2 && !prm_lsu1.valid}, 64'd1);
+        check("M1: room for one: slot 0's load still goes", {63'b0, prm_lsu.valid && prm_lsu.tag == QV_ROB_TAG_W'(1)},
+              64'd1);
+        probe_set(p_st(5'd1, 5'd2, 1'b0), p_ld(5'd4, 5'd3, 1'b0));
+        check("M2: SD+LD pair", {63'b0, prm_issue2 && prm_lsu.valid && prm_lsu.tag == QV_ROB_TAG_W'(1)
+                                         && prm_lsu1.valid && prm_lsu1.tag == QV_ROB_TAG_W'(2)}, 64'd1);
+        check("M2: one engine: SD+LD splits", {63'b0, pr_issue2}, 64'd0);
+        probe_set(p_alu(5'd3, 5'd1, 5'd2), p_ld(5'd4, 5'd1, 1'b0));
+        p_lsu_free2 = 1'b0; #1;
+        check("M3: ALU+LD: one memory op, on the first port, needs room for one",
+              {63'b0, prm_issue2 && prm_lsu.valid && prm_lsu.tag == QV_ROB_TAG_W'(2) && !prm_lsu1.valid}, 64'd1);
+        probe_set(p_ld(5'd5, 5'd1, 1'b0), p_ld(5'd6, 5'd5, 1'b0));
+        check("M4: a load whose address is slot 0's load: the pair, the address waits for slot 0's tag",
+              {63'b0, prm_issue2 && prm_lsu_opa.rdy && !prm_lsu_opa1.rdy && prm_lsu_opa1.tag == QV_ROB_TAG_W'(1)
+                      && !prm_lsu_opa1.late}, 64'd1);
+        p_lsu_free2 = 1'b0; #1;
+        check("M4: room for one: that pair splits", {63'b0, prm_issue && !prm_issue2}, 64'd1);
+        probe_set(p_ld(5'd5, 5'd1, 1'b0), p_st(5'd2, 5'd5, 1'b0));
+        check("M5: a store whose data is slot 0's load: its data waits",
+              {63'b0, prm_issue2 && prm_lsu_opa1.rdy && !prm_lsu_opb1.rdy && prm_lsu_opb1.tag == QV_ROB_TAG_W'(1)
+                      && !prm_lsu_opb1.late}, 64'd1);
+        p_lsu_free = 1'b0; p_lsu_free2 = 1'b0; #1;
+        check("M6: a full queue: neither dispatches", {63'b0, prm_issue || prm_issue2}, 64'd0);
     endtask
 
     int i, gap, j0;

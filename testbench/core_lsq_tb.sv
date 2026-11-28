@@ -64,21 +64,22 @@ module core_lsq_tb;
 
     logic ev_armed = 1'b0, ev_irq = 1'b0, ev_halt = 1'b0;
     logic ev_hit = 1'b0;                                 // the event was taken with an early load on the bus
+    wire  early_on_bus = (core0.lsu0.in_bus && core0.lsu0.early_q) || (e1_in_bus && e1_early_q);   // either engine
     logic dbg_seen = 1'b0, dbg_lsu_busy_at_entry = 1'b0, dbg_show_ok = 1'b1, dbg_shown = 1'b0;
     always @(posedge clk) if (!rst) begin
         // raise the event once, when an early load is on the bus, once the stream's first load has retired (the
         // prologue's own load goes early too, before the interrupt is enabled)
-        if (ev_armed && t_ret(pc_ev_first) >= 0 && core0.lsu0.in_bus && core0.lsu0.early_q) begin
+        if (ev_armed && t_ret(pc_ev_first) >= 0 && early_on_bus) begin
             if (ev_irq)  mtip <= 1'b1;
             if (ev_halt) halt_req <= 1'b1;
             ev_armed <= 1'b0;
         end
         if (core0.interrupt_taken) begin
-            if (core0.lsu0.in_bus && core0.lsu0.early_q) ev_hit <= 1'b1;
+            if (early_on_bus) ev_hit <= 1'b1;
             mtip <= 1'b0;
         end
         if (core0.debug_halt_req_entry) begin
-            if (core0.lsu0.in_bus && core0.lsu0.early_q) ev_hit <= 1'b1;
+            if (early_on_bus) ev_hit <= 1'b1;
         end
         if (core0.in_debug_mode && !dbg_seen) begin
             dbg_seen <= 1'b1;

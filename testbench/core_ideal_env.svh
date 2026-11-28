@@ -106,11 +106,38 @@
             ret_pc_cyc[core0.c_pc_rdata[10:2]] = cyc_n;
     function automatic int t_ret(input int pc); return ret_pc_cyc[pc[10:2]]; endfunction
 
+    // (W3c) the second memory engine's internals, 0 with one engine: the checks count both engines
+`ifdef QV_PIPE_MEM_ENGINES
+    localparam int MEM_ENG = `QV_PIPE_MEM_ENGINES;
+`else
+    localparam int MEM_ENG = 1;
+`endif
+    logic e1_post_done, e1_at_head, e1_start, e1_in_bus, e1_early_q, e1_done_dc, e1_dc_miss, e1_cyc, e1_accept;
+    logic [qv_pkg::QV_ROB_TAG_W-1:0] e1_tag_q, e1_req_tag;
+    if (MEM_ENG > 1) begin : g_e1
+        assign e1_post_done = core0.g_mem2.lsu1.post_done;
+        assign e1_at_head   = core0.g_mem2.lsu1.at_head;
+        assign e1_start     = core0.g_mem2.lsu1.start;
+        assign e1_in_bus    = core0.g_mem2.lsu1.in_bus;
+        assign e1_early_q   = core0.g_mem2.lsu1.early_q;
+        assign e1_done_dc   = core0.g_mem2.lsu1.done_dc;
+        assign e1_dc_miss   = core0.g_mem2.lsu1.dc_miss;
+        assign e1_cyc       = core0.g_mem2.lsu1.wb_mem_cyc_o;
+        assign e1_accept    = core0.g_mem2.lsu1.accept;
+        assign e1_tag_q     = core0.g_mem2.lsu1.tag_q;
+        assign e1_req_tag   = core0.g_mem2.lsu1.i_req.tag;
+    end else begin : g_e1n
+        assign {e1_post_done, e1_at_head, e1_start, e1_in_bus, e1_early_q, e1_done_dc, e1_dc_miss, e1_cyc,
+                e1_accept, e1_tag_q, e1_req_tag} = '0;
+    end
+
     // early accesses: the cycle of the first post before the head
     int early_post_cyc = -1, early_ld_n = 0;
     always @(posedge clk) if (!rst) begin
-        if (core0.lsu0.post_done && !core0.lsu0.at_head && early_post_cyc < 0) early_post_cyc = cyc_n;
+        if (((core0.lsu0.post_done && !core0.lsu0.at_head) || (e1_post_done && !e1_at_head)) && early_post_cyc < 0)
+            early_post_cyc = cyc_n;
         if (core0.lsu0.start && !core0.lsu0.at_head) early_ld_n = early_ld_n + 1;
+        if (e1_start && !e1_at_head) early_ld_n = early_ld_n + 1;
     end
 
     logic halted = 1'b0;

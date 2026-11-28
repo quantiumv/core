@@ -296,5 +296,11 @@ pipe_lsu_dc_tb_p32|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass||-DQV_ROB_MAX=3
 tb_core_lsq_tb_r32|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
 tb_core_lsq_dc_tb_r32|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
 tb_core_dc_tb_r32|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
+tb_core_sb_tb_m2|testbench/core_sb_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_MEM_ENGINES=2
+tb_core_lsq_tb_m2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_PIPE_MEM_ENGINES=2
+tb_core_lsq_dc_tb_m2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=2
+tb_core_lsq_dc_tb_m2_q2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=2 -DQV_PIPE_LSQ_DEPTH=2
+tb_core_dc_tb_m2|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=2
+tb_soc_sb_halt_sba_tb_m2|testbench/soc_sb_halt_sba_tb.sv||design|pipe|pass|600|-DQV_PIPE_MEM_ENGINES=2
 tb_core_m_ext_tb_r32|testbench/core_m_ext_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8
 tb_core_m_ext_cache_tb_r32|testbench/core_m_ext_cache_tb.sv|testbench/core_cache_harness.sv|design|pipe|pass||-DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8
