@@ -312,6 +312,12 @@ verified on its own (for the FPU: TestFloat, Sail and ACT).
   reference never drives it: the regenerated `ref_csr_file.sv` behaves as
   before. The same regeneration brought `ref_exu_fpu.sv` up to a comment
   that O1 had changed in `qv_exu_fpu.sv`.
+- **O3 (2026-11-29): the FPU's `i_kill_vec`.** O3 (2026-11-13, recovery at
+  execute) gave `qv_fpu_pipe.sv`, `qv_fpu_divsqrt.sv` and `qv_exu_fpu.sv` an
+  `i_kill_vec` input (tags a recovery has killed) defaulting to 0, and the
+  copies were not regenerated until `check_copies.sh` caught it. The
+  reference never drives it, so the regenerated `ref_fpu_pipe.sv`,
+  `ref_fpu_divsqrt.sv` and `ref_exu_fpu.sv` behave as before.
 
 ## Running the reference as `core`
 
