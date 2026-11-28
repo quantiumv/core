@@ -46,6 +46,7 @@ design/pipe/qv_exu_fpu.sv
 design/pipe/qv_fprf.sv
 design/pipe/qv_lsu.sv
 design/pipe/qv_lsq.sv
+design/pipe/qv_lsq2.sv
 design/pipe/qv_sb.sv
 design/pipe/qv_dc.sv
 design/pipe/qv_commit.sv

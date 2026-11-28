@@ -253,6 +253,12 @@
 `ifndef QV_PIPE_SB_YIELD_READY
 `define QV_PIPE_SB_YIELD_READY 0
 `endif
+// W3c: QV_PIPE_MEM_ENGINES 2 adds a second memory engine (a second qv_lsu) behind the load/store queue, which is then
+// qv_lsq2 (it needs the queue: LSQ_DEPTH >= 2); a dispatch pair may then hold two memory ops. 1 (the default until
+// W3h) is the one-engine core with qv_lsq.
+`ifndef QV_PIPE_MEM_ENGINES
+`define QV_PIPE_MEM_ENGINES 1
+`endif
 `ifndef QV_PIPE_PMA_RAM_SIZE
 `define QV_PIPE_PMA_RAM_SIZE 64'h0
 `endif
@@ -358,6 +364,7 @@ module core
     parameter int ALU_PORTS  = `QV_PIPE_ALU_PORTS,   // ALU issue ports (1 or 2)
     parameter bit SB_YIELD_READY = `QV_PIPE_SB_YIELD_READY,   // the store buffer yields to any ready LSU access (P9d)
     parameter bit SB_PIPE   = `QV_PIPE_SB_PIPE,      // (W3a) the store buffer drains a beat a cycle
+    parameter int MEM_ENGINES = `QV_PIPE_MEM_ENGINES, // (W3c) memory engines, 1 or 2 (2 needs the queue)
     // (W3b) fetch asks for 16-byte blocks and takes their upper dword on wb_fetch_dat_hi_i (qv_fetch.sv). Default 0
     // whatever the defines: only a harness that connects wb_fetch_dat_hi_i to a memory that answers it (soc.sv, with
     // QV_PIPE_FETCH16) may set it, or the upper dwords would be read as zeros
@@ -916,6 +923,9 @@ module core
     /* verilator lint_on UNUSEDSIGNAL */
     /* verilator lint_off UNUSEDSIGNAL */
     rs_opnd_t                lsu_opa, lsu_opb;     // the dispatching uop's operands, as issue resolved them (the queue reads a memory op's, O1c)
+    fu_req_t                 lsu_req1;             // (W3c) the second memory op of a pair, its operands, room for two
+    rs_opnd_t                lsu_opa1, lsu_opb1;
+    logic                    lsu_free2;
     /* verilator lint_on UNUSEDSIGNAL */
     logic                    lsu_free, div_free;
     // O4c: slot 1's register reads, ROB lookups and allocation; both slots' operands (RVFI)
@@ -955,12 +965,11 @@ module core
     // slow-unit outputs, declared ahead of issue (the LSU's writeback is a bypass source, O2d), the ROB and commit
     wb_t      lsu_wb, div_wb;
     wb_t      lsu1_wb;                     // (W3c) the second memory engine's writeback ('0 with one engine)
-    assign    lsu1_wb = '0;                // (W3c-3 drives it)
     wb_t      c_bus;                       // commit's regfile write, with the committing tag: wakes the station's late operands
     qv_issue #(.SERIALIZE(SERIALIZE), .BYPASS_EN(BYPASS_EN), .CSR_LATE(CSR_NOSER),
                .LSU_BYPASS(LSQ_DEPTH > 0 && LSQ_BYPASS), .RS_DEPTH(RS_DEPTH),
                .LSQ_WAIT(RS_DEPTH > 0 && LSQ_DEPTH > 0 && LSQ_WAIT), .DISPATCH_W(DISPATCH_W),
-               .ALU_PORTS(ALU_PORTS)) issue0 (
+               .ALU_PORTS(ALU_PORTS), .MEM2(MEM_ENGINES > 1)) issue0 (
         .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
         .i_kill(xr_kill), .i_surv_live(surv_live), .i_surv_tag(surv_tag), .i_surv_rd(surv_rd),
         .i_surv_int(surv_int), .i_surv_fp(surv_fp), .i_surv_csr(surv_csr),
@@ -984,6 +993,7 @@ module core
         .o_lookup2_tag(l2_tag), .i_lookup2_complete(l2_complete), .i_lookup2_value(l2_value),
         .i_wb(wb_bus), .o_alu_req(alu_req), .o_bru_req(bru_req),
         .o_lsu_req(lsu_req), .o_lsu_opa(lsu_opa), .o_lsu_opb(lsu_opb), .i_lsu_free(lsu_free),
+        .o_lsu_req1(lsu_req1), .o_lsu_opa1(lsu_opa1), .o_lsu_opb1(lsu_opb1), .i_lsu_free2(lsu_free2),
         .o_div_req(div_req), .i_div_free(div_free),
         .o_lookup3_tag(l3_tag), .i_lookup3_complete(l3_complete), .i_lookup3_value(l3_value),
         .o_frs1_sel(frs1_sel), .o_frs2_sel(frs2_sel), .o_frs3_sel(frs3_sel),
@@ -1115,6 +1125,24 @@ module core
     /* verilator lint_off UNUSEDSIGNAL */
     logic lsu_head_started;
     /* verilator lint_on UNUSEDSIGNAL */
+    // (W3c) a second memory engine, lsu1 (MEM_ENGINES 2): it and lsu0 take the queue's ops in program order. To each,
+    // the other is one more master of the memory port: it holds the other off through i_ptw_beat while it is on the
+    // bus (in_bus), and, if its op is the older, while it would start an access or a refill (o_port_want, which reads
+    // no hold of its own: no loop). The port is lsu1's while it drives it (o_drive, ack-free), else lsu0's; their cyc
+    // and lock are ack-free too, and never high together.
+    localparam bit MEM2 = (MEM_ENGINES > 1);
+    logic        lsu0_head_started, lsu1_head_started;
+    logic [31:0] lsu0_addr, lsu1_addr;
+    logic [63:0] lsu0_dat, lsu1_dat;
+    logic [7:0]  lsu0_sel, lsu1_sel;
+    logic        lsu0_we, lsu1_we, lsu0_cyc, lsu1_cyc, lsu0_stb, lsu1_stb, lsu0_lock, lsu1_lock;
+    logic        lsu0_bus_busy, lsu1_bus_busy, lsu0_in_bus, lsu1_in_bus, lsu0_load_near, lsu1_load_near;
+    logic        lsu0_fill_req, lsu1_fill_req, lsu0_inv, lsu1_inv;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        lsu1_avail, lsu1_pa_plain, lsu1_port_want, lsu1_drive;   // (read only by the two-engine queue)
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [31:3] lsu1_sb_addr;
+    assign lsu_head_started = lsu0_head_started || lsu1_head_started;
 
     // The LSU and the page-table walker share the memory port. The walker owns it while a PTE read of its is
     // in flight (ptw_beat); the LSU holds the walker off while it has an access started or ready to start
@@ -1124,6 +1152,14 @@ module core
     logic [63:0] lsu_dat;
     logic [7:0]  lsu_sel;
     logic        lsu_we, lsu_cyc, lsu_stb, lsu_lock;
+    wire  lsu1_on = MEM2 && lsu1_drive;
+    assign lsu_addr = lsu1_on ? lsu1_addr : lsu0_addr;
+    assign lsu_dat  = lsu1_on ? lsu1_dat  : lsu0_dat;
+    assign lsu_sel  = lsu1_on ? lsu1_sel  : lsu0_sel;
+    assign lsu_we   = lsu1_on ? lsu1_we   : lsu0_we;
+    assign lsu_cyc  = lsu0_cyc || lsu1_cyc;
+    assign lsu_stb  = lsu0_stb || lsu1_stb;
+    assign lsu_lock = lsu0_lock || lsu1_lock;
     logic [31:0] ptw_addr;
     logic        ptw_cyc, ptw_beat, lsu_bus_busy;
     // the store buffer's drain is the third master: a beat in flight is never interrupted, and the three never
@@ -1136,6 +1172,9 @@ module core
     logic [7:0]  sb_rsel;
     logic        sb_cyc, sb_beat, sb_go, sb_go_idle, sb_ready, sb_empty, sb_match, lsu_load_near, lsu_in_bus, c_sb_push;
     logic [31:3] sb_match_addr;
+    assign lsu_bus_busy  = lsu0_bus_busy || lsu1_bus_busy;
+    assign lsu_in_bus    = lsu0_in_bus || lsu1_in_bus;
+    assign lsu_load_near = lsu0_load_near || lsu1_load_near;
     logic        ptw_wants;                  // a translation request is waiting for the walker (and so for the memory port)
     // fetch pauses its stream for a cycle when another master of the shared bus wants it
     // (O5a) the D$'s refill is the fourth master: the LSU asks for it only when the port is free, and it holds the
@@ -1148,6 +1187,8 @@ module core
     /* verilator lint_on UNUSEDSIGNAL */
     logic [63:0] dc_dat, dc_fill_dat;
     logic [31:3] dc_addr;
+    assign dc_fill_req = lsu0_fill_req || lsu1_fill_req;
+    assign dc_inv      = lsu0_inv || lsu1_inv;
     assign fetch_yield = FETCH_YIELD && (lsu_bus_busy || sb_beat || sb_go_idle || ptw_wants || dc_busy);
     // On a shared bus a translated fetch uses the port in two of every three cycles: its translation phase is the
     // gap. A store that retires at once lets the load behind it reach the ROB head a cycle earlier, and the load's
@@ -1179,10 +1220,16 @@ module core
     // the port is the LSU's when it asks (lx_*), else the load/store queue's lookup of its oldest queued op (qx_*)
     logic        lx_req, lx_wr, lx_nowalk, qx_req, qx_wr;
     logic [63:0] lx_va, qx_va;
-    assign x_req    = lx_req || qx_req;
-    assign x_va     = lx_req ? lx_va : qx_va;
-    assign x_wr     = lx_req ? lx_wr : qx_wr;
-    assign x_nowalk = lx_req ? lx_nowalk : 1'b1;
+    // (W3c) and lsu1's (lx1_*): a walking request (only the head engine's) has the port, else the older engine's
+    // lookup, the younger's, the queue's; the answer goes to the one that has it, and either engine's cancel counts
+    logic        lx1_req, lx1_wr, lx1_nowalk, lx_cancel, lx1_cancel, lsq_older0;
+    logic [63:0] lx1_va;
+    wire x_g1 = MEM2 && lx1_req && (!lx1_nowalk || (!(lx_req && !lx_nowalk) && (!lx_req || !lsq_older0)));
+    assign x_req    = lx_req || lx1_req || qx_req;
+    assign x_va     = x_g1 ? lx1_va : lx_req ? lx_va : qx_va;
+    assign x_wr     = x_g1 ? lx1_wr : lx_req ? lx_wr : qx_wr;
+    assign x_nowalk = x_g1 ? lx1_nowalk : lx_req ? lx_nowalk : 1'b1;
+    assign x_cancel = lx_cancel || lx1_cancel;
 
     // The LSU's writeback reaches issue's bypass only with LSQ_BYPASS (O2d); without it a dependent reads the ROB the
     // next cycle, which keeps wb_mem_dat_i out of issue's combinational paths.
@@ -1209,23 +1256,77 @@ module core
         .i_priv(priv), .i_mprv(mstatus_mprv_w), .i_mpp(mstatus_mpp_w), .i_pmp_bypass(pb_active),
         .i_pmpcfg0(pmpcfg0_w), .i_pmpaddr0(pmpaddr0_w), .i_pmpaddr1(pmpaddr1_w),
         .i_pmpaddr2(pmpaddr2_w), .i_pmpaddr3(pmpaddr3_w),
-        .wb_mem_addr_o(lsu_addr), .wb_mem_dat_o(lsu_dat), .wb_mem_sel_o(lsu_sel),
-        .wb_mem_we_o(lsu_we), .wb_mem_cyc_o(lsu_cyc), .wb_mem_stb_o(lsu_stb),
-        .wb_mem_lock_o(lsu_lock),
+        .wb_mem_addr_o(lsu0_addr), .wb_mem_dat_o(lsu0_dat), .wb_mem_sel_o(lsu0_sel),
+        .wb_mem_we_o(lsu0_we), .wb_mem_cyc_o(lsu0_cyc), .wb_mem_stb_o(lsu0_stb),
+        .wb_mem_lock_o(lsu0_lock),
         .wb_mem_dat_i(wb_mem_dat_i), .wb_mem_ack_i(wb_mem_ack_i), .wb_mem_err_i(wb_mem_err_i),
         .o_wb(lsu_wb), .o_res(eng_res),
-        .o_head_started(lsu_head_started),
+        .o_head_started(lsu0_head_started),
         .i_satp_on(satp_on),
         .o_xl_req(lx_req), .o_xl_va(lx_va), .o_xl_wr(lx_wr), .o_xl_active(x_active), .o_xl_priv(x_priv),
-        .o_xl_cancel(x_cancel), .o_xl_nowalk(lx_nowalk), .i_req_xl(eng_xl), .i_req_ppn(eng_ppn),
-        .i_xl_done(x_done), .i_xl_pf(x_pf), .i_xl_af(x_af), .i_xl_ppn(x_ppn),
-        .i_ptw_beat(ptw_beat), .o_bus_busy(lsu_bus_busy),
+        .o_xl_cancel(lx_cancel), .o_xl_nowalk(lx_nowalk), .i_req_xl(eng_xl), .i_req_ppn(eng_ppn),
+        .i_xl_done(x_done && !x_g1), .i_xl_pf(x_pf), .i_xl_af(x_af), .i_xl_ppn(x_ppn),
+        .i_ptw_beat(ptw_beat || (MEM2 && (lsu1_in_bus || (!lsq_older0 && lsu1_port_want)))), .o_bus_busy(lsu0_bus_busy),
         .i_sb_empty(sb_empty), .i_sb_match(sb_match || lsq_match), .i_sb_beat(sb_beat), .i_sb_go(sb_go_idle), .i_fetch_start(fetch_start_q),
-        .o_sb_addr(sb_match_addr), .o_load_near(lsu_load_near), .o_in_bus(lsu_in_bus), .o_take(eng_take),
-        .i_dc_hit(dc_hit), .i_dc_dat(dc_dat), .i_dc_busy(dc_busy), .o_dc_fill_req(dc_fill_req),
-        .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(dc_inv),
+        .o_sb_addr(sb_match_addr), .o_load_near(lsu0_load_near), .o_in_bus(lsu0_in_bus), .o_take(eng_take),
+        .i_dc_hit(dc_hit), .i_dc_dat(dc_dat), .i_dc_busy(dc_busy), .o_dc_fill_req(lsu0_fill_req),
+        .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(lsu0_inv),
         .o_avail(lsu0_avail), .o_pa_plain(lsu0_pa_plain), .o_port_want(lsu0_port_want), .o_drive(lsu0_drive)
     );
+
+    // (W3c) the second engine and what the two-engine queue gives it
+    /* verilator lint_off UNUSEDSIGNAL */
+    fu_req_t  eng1_req;
+    logic     eng1_take, eng1_xl, lsq_early1, lsq_match1;
+    logic [43:0] eng1_ppn;
+    lsu_res_t eng1_res;
+    /* verilator lint_on UNUSEDSIGNAL */
+    generate
+        if (MEM2) begin : g_mem2
+            /* verilator lint_off UNUSEDSIGNAL */
+            logic       l1_free, l1_xl_active;     // (lsu0's are the ones that count: the queue paces both)
+            logic [1:0] l1_xl_priv;
+            /* verilator lint_on UNUSEDSIGNAL */
+            qv_lsu #(.SB_EN(SB_DEPTH > 0), .PMA_RAM_BASE(PMA_RAM_BASE), .PMA_RAM_SIZE(PMA_RAM_SIZE),
+                     .PROBE(SV39_EN && DTLB_PROBE), .EARLY(LSQ_EARLY), .EARLY_ST(LSQ_EARLY_ST),
+                     .HANDOFF(LSQ_HANDOFF), .DC_EN(DC_ON), .ROB_DEPTH(ROB_DEPTH)) lsu1 (
+                .i_kill_vec(kill_vec),
+                .clk(clk), .rst(rst), .i_flush(flush),
+                .i_req(eng1_req), .o_free(l1_free),
+                .i_head_valid(head_valid), .i_head_tag(head_tag), .i_early(lsq_early1),
+                .i_res_valid(res_valid), .i_res_addr(res_addr),
+                .i_priv(priv), .i_mprv(mstatus_mprv_w), .i_mpp(mstatus_mpp_w), .i_pmp_bypass(pb_active),
+                .i_pmpcfg0(pmpcfg0_w), .i_pmpaddr0(pmpaddr0_w), .i_pmpaddr1(pmpaddr1_w),
+                .i_pmpaddr2(pmpaddr2_w), .i_pmpaddr3(pmpaddr3_w),
+                .wb_mem_addr_o(lsu1_addr), .wb_mem_dat_o(lsu1_dat), .wb_mem_sel_o(lsu1_sel),
+                .wb_mem_we_o(lsu1_we), .wb_mem_cyc_o(lsu1_cyc), .wb_mem_stb_o(lsu1_stb),
+                .wb_mem_lock_o(lsu1_lock),
+                .wb_mem_dat_i(wb_mem_dat_i), .wb_mem_ack_i(wb_mem_ack_i), .wb_mem_err_i(wb_mem_err_i),
+                .o_wb(lsu1_wb), .o_res(eng1_res),
+                .o_head_started(lsu1_head_started),
+                .i_satp_on(satp_on),
+                .o_xl_req(lx1_req), .o_xl_va(lx1_va), .o_xl_wr(lx1_wr), .o_xl_active(l1_xl_active), .o_xl_priv(l1_xl_priv),
+                .o_xl_cancel(lx1_cancel), .o_xl_nowalk(lx1_nowalk), .i_req_xl(eng1_xl), .i_req_ppn(eng1_ppn),
+                .i_xl_done(x_done && x_g1), .i_xl_pf(x_pf), .i_xl_af(x_af), .i_xl_ppn(x_ppn),
+                .i_ptw_beat(ptw_beat || lsu0_in_bus || (lsq_older0 && lsu0_port_want)), .o_bus_busy(lsu1_bus_busy),
+                .i_sb_empty(sb_empty), .i_sb_match(sb_match1 || lsq_match1), .i_sb_beat(sb_beat), .i_sb_go(sb_go_idle),
+                .i_fetch_start(fetch_start_q),
+                .o_sb_addr(lsu1_sb_addr), .o_load_near(lsu1_load_near), .o_in_bus(lsu1_in_bus), .o_take(eng1_take),
+                .i_dc_hit(dc_hit1), .i_dc_dat(dc_dat1), .i_dc_busy(dc_busy), .o_dc_fill_req(lsu1_fill_req),
+                .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(lsu1_inv),
+                .o_avail(lsu1_avail), .o_pa_plain(lsu1_pa_plain), .o_port_want(lsu1_port_want), .o_drive(lsu1_drive)
+            );
+        end else begin : g_mem1
+            assign lsu1_addr = 32'b0;  assign lsu1_dat = 64'b0;  assign lsu1_sel = 8'b0;
+            assign lsu1_we = 1'b0;     assign lsu1_cyc = 1'b0;   assign lsu1_stb = 1'b0;  assign lsu1_lock = 1'b0;
+            assign lsu1_wb = '0;       assign eng1_res = '0;     assign lsu1_head_started = 1'b0;
+            assign lx1_req = 1'b0;     assign lx1_va = 64'b0;    assign lx1_wr = 1'b0;    assign lx1_nowalk = 1'b1;
+            assign lx1_cancel = 1'b0;  assign lsu1_bus_busy = 1'b0;  assign lsu1_sb_addr = '0;
+            assign lsu1_load_near = 1'b0;  assign lsu1_in_bus = 1'b0;  assign eng1_take = 1'b0;
+            assign lsu1_fill_req = 1'b0;   assign lsu1_inv = 1'b0;
+            assign lsu1_avail = 1'b0;  assign lsu1_pa_plain = 1'b0;  assign lsu1_port_want = 1'b0;  assign lsu1_drive = 1'b0;
+        end
+    endgenerate
 
     // ---------------- the load/store queue ----------------
     // A barrier for the early accesses: a uop that may change what an access may do, or must be ordered before one
@@ -1234,7 +1335,7 @@ module core
                                      || alloc_ctrl.trig_debug || alloc_ctrl.trig_exc
                                      || (alloc_raw[6:0] == 7'b0001111 && alloc_raw[14:12] == 3'b000));
     generate
-        if (LSQ_DEPTH > 0) begin : g_lsq
+        if (LSQ_DEPTH > 0 && !MEM2) begin : g_lsq
             qv_lsq #(.DEPTH(LSQ_DEPTH), .PRE_XL(SV39_EN && LSQ_PRE_XL), .XL_FWD(DC_ON), .OPW(RS_DEPTH > 0 && LSQ_WAIT),
                      .BYPASS_EN(BYPASS_EN), .LSU_BYPASS(LSQ_BYPASS)) lsq0 (
                 .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
@@ -1257,6 +1358,41 @@ module core
             /* verilator lint_off UNUSEDSIGNAL */
             wire   free_unused = eng_free;           // the queue follows the LSU's o_take
             /* verilator lint_on UNUSEDSIGNAL */
+            assign lsu_free2  = 1'b0;
+            assign eng1_req   = '0;
+            assign eng1_xl    = 1'b0;
+            assign eng1_ppn   = 44'b0;
+            assign lsq_early1 = 1'b0;
+            assign lsq_match1 = 1'b0;
+            assign lsq_older0 = 1'b1;
+        end else if (LSQ_DEPTH > 0) begin : g_lsq2
+            // (W3c) the queue for two engines: both take its ops in program order (qv_lsq2.sv)
+            qv_lsq2 #(.DEPTH(LSQ_DEPTH), .PRE_XL(SV39_EN && LSQ_PRE_XL), .XL_FWD(DC_ON), .OPW(RS_DEPTH > 0 && LSQ_WAIT),
+                      .BYPASS_EN(BYPASS_EN), .LSU_BYPASS(LSQ_BYPASS)) lsq0 (
+                .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
+                .i_kill(xr_kill), .i_kill_tag(xr_kill_tag),
+                .i_req(lsu_req), .o_free(lsu_free), .i_opa(lsu_opa), .i_opb(lsu_opb),
+                .i_req2(lsu_req1), .o_free2(lsu_free2), .i_opa2(lsu_opa1), .i_opb2(lsu_opb1),
+                .i_wb(wb_bus), .i_wbp(wbp_bus), .i_wbd(div_wb), .i_wbf(fpu_wb), .i_wbc(c_bus),
+                .o_eng0_req(eng_req), .o_eng1_req(eng1_req), .i_eng0_avail(lsu0_avail), .i_eng1_avail(lsu1_avail),
+                .i_eng0_take(eng_take), .i_eng1_take(eng1_take), .i_eng0_wb(lsu_wb), .i_eng1_wb(lsu1_wb),
+                .i_eng0_res(eng_res), .i_eng1_res(eng1_res),
+                .i_eng0_plain(lsu0_pa_plain), .i_eng1_plain(lsu1_pa_plain),
+                .i_eng0_addr(sb_match_addr), .i_eng1_addr(lsu1_sb_addr),
+                .o_eng0_early(lsq_early), .o_eng1_early(lsq_early1), .o_eng0_match(lsq_match), .o_eng1_match(lsq_match1),
+                .o_eng0_xl(eng_xl), .o_eng0_ppn(eng_ppn), .o_eng1_xl(eng1_xl), .o_eng1_ppn(eng1_ppn),
+                .o_older0(lsq_older0),
+                .i_pop(commit_pop), .i_pop_tag(head_tag), .o_head_res(lsq_res0),
+                .i_pop2(commit_pop2), .i_pop2_tag(head1_tag), .o_head1_res(lsq_res1),
+                .i_bar_alloc(alloc_bar), .i_bar_tag(alloc_tag),
+                .o_xl_req(qx_req), .o_xl_va(qx_va), .o_xl_wr(qx_wr), .i_xl_free(!(lx_req || lx1_req)),
+                .i_xl_active(x_active), .i_xl_done(x_done), .i_xl_pf(x_pf), .i_xl_af(x_af), .i_xl_ppn(x_ppn)
+            );
+            assign lsu_res  = lsq_res0;
+            assign lsu_res1 = (head_ctrl.cls == QV_FU_LSU) ? lsq_res1 : lsq_res0;
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire   free_unused = eng_free;
+            /* verilator lint_on UNUSEDSIGNAL */
         end else begin : g_nolsq
             assign eng_req   = lsu_req;
             assign lsu_free  = eng_free;
@@ -1271,6 +1407,13 @@ module core
             assign qx_wr     = 1'b0;
             assign eng_xl    = 1'b0;
             assign eng_ppn   = 44'b0;
+            assign lsu_free2  = 1'b0;
+            assign eng1_req   = '0;
+            assign eng1_xl    = 1'b0;
+            assign eng1_ppn   = 44'b0;
+            assign lsq_early1 = 1'b0;
+            assign lsq_match1 = 1'b0;
+            assign lsq_older0 = 1'b1;
             /* verilator lint_off UNUSEDSIGNAL */
             wire   bar_unused = alloc_bar || eng_take;
             /* verilator lint_on UNUSEDSIGNAL */
@@ -1290,7 +1433,7 @@ module core
                 .clk(clk), .rst(rst),
                 .i_push(c_sb_push), .i_push_addr(sb_push_res.mem_addr[31:3]), .i_push_sel(sb_push_res.mem_wmask),
                 .i_push_data(sb_push_res.mem_wdata), .o_ready(sb_ready), .o_empty(sb_empty),
-                .i_match_addr(sb_match_addr), .o_match(sb_match), .o_match1(sb_match1),
+                .i_match_addr(sb_match_addr), .o_match(sb_match), .i_match_addr1(lsu1_sb_addr), .o_match1(sb_match1),
                 .i_lsu_busy(lsu_bus_busy), .i_lsu_inflight(lsu_in_bus || dc_busy), .i_ptw_beat(ptw_beat),
                 .i_load_near(lsu_load_near),
                 .o_start_now(sb_go), .o_start_idle(sb_go_idle), .o_beat(sb_beat), .o_cyc(sb_cyc),
@@ -1324,11 +1467,11 @@ module core
             qv_dc #(.LINES(DC_LINES), .WORDS(DC_WORDS)) dc0 (
                 .clk(clk), .rst(rst),
                 .i_addr(sb_match_addr), .o_hit(dc_hit), .o_dat(dc_dat), .o_busy(dc_busy),
-                .o_hit1(dc_hit1), .o_dat1(dc_dat1),
+                .i_addr1(lsu1_sb_addr), .o_hit1(dc_hit1), .o_dat1(dc_dat1), .i_fill_sel1(lsu1_fill_req),
                 .i_fill_req(dc_fill_req), .o_fill(dc_fill), .o_fill_dat(dc_fill_dat), .o_fill_err(dc_fill_err),
                 .i_wr(sb_beat && wb_mem_ack_i && !wb_mem_err_i), .i_wr_addr(sb_raddr), .i_wr_sel(sb_rsel),
                 .i_wr_dat(sb_rdat),
-                .i_inv(dc_inv), .i_inv_addr(sb_match_addr), .i_snoop(i_snoop_valid), .i_snoop_addr(i_snoop_addr),
+                .i_inv(dc_inv), .i_inv_addr(lsu1_inv ? lsu1_sb_addr : sb_match_addr), .i_snoop(i_snoop_valid), .i_snoop_addr(i_snoop_addr),
                 .o_beat(dc_cyc), .o_addr(dc_addr), .i_ack(wb_mem_ack_i), .i_err(wb_mem_err_i), .i_dat(wb_mem_dat_i)
             );
             // refills read whole lines: the window must hold whole lines
@@ -1579,6 +1722,7 @@ module core
     wire [SRCW-1:0] s_alu = alu_req.tag[SRCW-1:0], s_bru = bru_req.tag[SRCW-1:0], s_div = div_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_fpu = fpu_req.tag[SRCW-1:0], s_eng = eng_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_alu1 = alu1_req.tag[SRCW-1:0];
+    wire [SRCW-1:0] s_eng1 = eng1_req.tag[SRCW-1:0];
     always_ff @(posedge clk) begin
         if (RS_DEPTH > 0) begin
             if (alu_req.valid && src_wait_a_q[s_alu]) src_a_q[s_alu] <= alu_req.a;
@@ -1593,6 +1737,8 @@ module core
             if (eng_req.valid && src_wait_b_q[s_eng]) src_b_q[s_eng] <= eng_req.b;
             if (alu1_req.valid && src_wait_a_q[s_alu1]) src_a_q[s_alu1] <= alu1_req.a;      // (O4d)
             if (alu1_req.valid && src_wait_b_q[s_alu1]) src_b_q[s_alu1] <= alu1_req.b;
+            if (eng1_req.valid && src_wait_a_q[s_eng1]) src_a_q[s_eng1] <= eng1_req.a;      // (W3c)
+            if (eng1_req.valid && src_wait_b_q[s_eng1]) src_b_q[s_eng1] <= eng1_req.b;
         end
         if (alloc_valid) begin
             src_a_q[s_new]      <= src0_a.value;
@@ -1746,6 +1892,9 @@ module core
         $error("core: COMMIT_W, DISPATCH_W and ALU_PORTS must be 1 or 2");
     end
     // W3r: qv_pkg's bus functions are written out for its seven buses
+    if (MEM_ENGINES < 1 || MEM_ENGINES > 2 || (MEM_ENGINES > 1 && LSQ_DEPTH < 2)) begin : g_mem_range
+        $error("core: MEM_ENGINES must be 1 or 2, and 2 needs the load/store queue (LSQ_DEPTH >= 2)");
+    end
     if (QV_NB != 7) begin : g_bus_layout
         $error("core: qv_pkg has %0d buses, and qv_mkbus, qv_bus_hit and qv_bus_val are written out for 7", QV_NB);
     end
@@ -2051,6 +2200,58 @@ module core
     `QV_EACH_CYCLE if (!rst && !flush && g_px_valid && lsu0.state_q == 2'd1 && lsu0.xlated_q)
         assert (satp_w == g_px_satp && x_priv == g_px_priv && mstatus_sum_w == g_px_sum && mstatus_mxr_w == g_px_mxr
                 && !c_sfence);
+
+    // (W3c) The second engine keeps every rule above for its own op, and the two engines never hold one op, never
+    // drive the memory port together and never refill the D$ together.
+    if (MEM2) begin : g_mem2_chk
+        `QV_EACH_CYCLE if (!rst) begin
+            assert (!(lsu0_cyc && lsu1_cyc) && !(lsu0.in_bus && g_mem2.lsu1.in_bus));
+            assert (!(lsu0.fill_q && g_mem2.lsu1.fill_q) && !(lsu0_fill_req && lsu1_fill_req));
+            if ((lsu0.state_q == 2'd1 || lsu0.state_q == 2'd2) && (g_mem2.lsu1.state_q == 2'd1 || g_mem2.lsu1.state_q == 2'd2))
+                assert (lsu0.tag_q != g_mem2.lsu1.tag_q);
+            if (eng1_req.valid) assert (rob_holds(eng1_req.tag, rob_h, rob_ta));
+            if (eng_take && eng1_take) assert (lsu0.i_req.tag != g_mem2.lsu1.i_req.tag);   // (both are offered s0 at times)
+            if (lsu1_wb.valid) assert (rob_holds(lsu1_wb.tag, rob_h, rob_t) && !rob0.complete_q[lsu1_wb.tag[RIW-1:0]]);
+            if (g_mem2.lsu1.state_q == 2'd1 || g_mem2.lsu1.state_q == 2'd2)
+                assert (rob_holds(g_mem2.lsu1.tag_q, rob_h, rob_t));
+            if (g_mem2.lsu1.killed && g_mem2.lsu1.state_q == 2'd2)
+                assert (g_mem2.lsu1.early_q && !g_mem2.lsu1.store_q && !g_mem2.lsu1.atomic_q);
+            if (xr_kill) assert (!(eng1_req.valid && kill_vec[eng1_req.tag]) && !(lsu1_wb.valid && kill_vec[lsu1_wb.tag]));
+            if ((g_mem2.lsu1.start || g_mem2.lsu1.post_done) && !g_mem2.lsu1.at_head)
+                assert (g_mem2.lsu1.EARLY && lsq_early1 && g_mem2.lsu1.pa_in_window && !g_mem2.lsu1.atomic_q && !pb_active
+                        && g_mem2.lsu1.pa_valid && !g_mem2.lsu1.misaligned_q && !g_mem2.lsu1.pmp_deny
+                        && (g_mem2.lsu1.store_q || !(sb_match1 || lsq_match1)));
+            if (g_mem2.lsu1.in_bus && g_mem2.lsu1.early_q) assert (!g_mem2.lsu1.store_q && !g_mem2.lsu1.atomic_q);
+            if ((g_mem2.lsu1.done_dc || g_mem2.lsu1.dc_miss) && !g_mem2.lsu1.at_head)
+                assert (g_mem2.lsu1.EARLY && lsq_early1 && g_mem2.lsu1.pa_in_window && !g_mem2.lsu1.atomic_q && !pb_active
+                        && g_mem2.lsu1.pa_valid && !g_mem2.lsu1.misaligned_q && !g_mem2.lsu1.pmp_deny
+                        && !g_mem2.lsu1.store_q && !(sb_match1 || lsq_match1));
+        end
+        // the pre-translation ghost of lsu0, for lsu1's op
+        reg        g1_px_valid = 1'b0;
+        reg [63:0] g1_px_satp = '0;
+        reg [1:0]  g1_px_priv = '0;
+        reg        g1_px_sum = 1'b0, g1_px_mxr = 1'b0;
+        always @(posedge clk) begin
+            if (rst || flush)
+                g1_px_valid <= 1'b0;
+            else if (g_mem2.lsu1.accept)
+                g1_px_valid <= eng1_xl;
+            else if (g_mem2.lsu1.x_ok)
+                g1_px_valid <= 1'b1;
+            else if (g_mem2.lsu1.state_q != 2'd1)
+                g1_px_valid <= 1'b0;
+            if (g_mem2.lsu1.accept || g_mem2.lsu1.x_ok) begin
+                g1_px_satp <= satp_w;
+                g1_px_priv <= x_priv;
+                g1_px_sum  <= mstatus_sum_w;
+                g1_px_mxr  <= mstatus_mxr_w;
+            end
+        end
+        `QV_EACH_CYCLE if (!rst && !flush && g1_px_valid && g_mem2.lsu1.state_q == 2'd1 && g_mem2.lsu1.xlated_q)
+            assert (satp_w == g1_px_satp && x_priv == g1_px_priv && mstatus_sum_w == g1_px_sum
+                    && mstatus_mxr_w == g1_px_mxr && !c_sfence);
+    end
 `undef QV_EACH_CYCLE
 
     assign rvfi_any_debug_entry    = debug_ebreak_entry || debug_halt_req_entry || trigger_debug_entry

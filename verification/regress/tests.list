@@ -207,12 +207,12 @@ pipe_lsq_opw_tb_d8_l0|design/pipe/qv_lsq_opw_tb.sv||design|pipe|pass|900|-Pqv_ls
 pipe_lsq_d2_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-Pqv_lsq_tb.DEPTH=2
 pipe_lsq_prexl_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-Pqv_lsq_tb.PRE_XL=1
 pipe_lsq_prexl_fwd_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-Pqv_lsq_tb.PRE_XL=1 -Pqv_lsq_tb.XL_FWD=1
-pipe_lsq2_tb|design/pipe/qv_lsq2_tb.sv|design/pipe/qv_lsq2.sv|design|pipe|pass|
-pipe_lsq2_opw_tb|design/pipe/qv_lsq2_tb.sv|design/pipe/qv_lsq2.sv|design|pipe|pass||-Pqv_lsq2_tb.OPW=1
-pipe_lsq2_xl_tb|design/pipe/qv_lsq2_tb.sv|design/pipe/qv_lsq2.sv|design|pipe|pass||-Pqv_lsq2_tb.PRE_XL=1 -Pqv_lsq2_tb.XL_FWD=1
-pipe_lsq2_opw_xl_tb|design/pipe/qv_lsq2_tb.sv|design/pipe/qv_lsq2.sv|design|pipe|pass||-Pqv_lsq2_tb.OPW=1 -Pqv_lsq2_tb.PRE_XL=1 -Pqv_lsq2_tb.XL_FWD=1
-pipe_lsq2_d2_tb|design/pipe/qv_lsq2_tb.sv|design/pipe/qv_lsq2.sv|design|pipe|pass||-Pqv_lsq2_tb.DEPTH=2 -Pqv_lsq2_tb.OPW=1
-pipe_lsq2_d8_tb|design/pipe/qv_lsq2_tb.sv|design/pipe/qv_lsq2.sv|design|pipe|pass||-Pqv_lsq2_tb.DEPTH=8 -Pqv_lsq2_tb.OPW=1
+pipe_lsq2_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass|
+pipe_lsq2_opw_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.OPW=1
+pipe_lsq2_xl_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.PRE_XL=1 -Pqv_lsq2_tb.XL_FWD=1
+pipe_lsq2_opw_xl_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.OPW=1 -Pqv_lsq2_tb.PRE_XL=1 -Pqv_lsq2_tb.XL_FWD=1
+pipe_lsq2_d2_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.DEPTH=2 -Pqv_lsq2_tb.OPW=1
+pipe_lsq2_d8_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.DEPTH=8 -Pqv_lsq2_tb.OPW=1
 pipe_issue_wbl_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass|
 pipe_issue_wbl_off_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass||-Pqv_issue_wbl_tb.LSU_BYPASS=0
 pipe_issue_wbl_b0_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass||-Pqv_issue_wbl_tb.BYPASS_EN=0

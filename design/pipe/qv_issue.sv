@@ -78,7 +78,8 @@ module qv_issue #(
     parameter int RS_DEPTH  = 0,                // reservation-station entries (O1); 0: none
     parameter bit LSQ_WAIT  = 1'b0,             // a memory op's operands may wait in the load/store queue (O1c)
     parameter int DISPATCH_W = 1,               // O4c: 2 dispatches a second uop in the same cycle when it may
-    parameter int ALU_PORTS  = 1                // O4d: 2 adds a second ALU port (no branch, no multiply)
+    parameter int ALU_PORTS  = 1,               // O4d: 2 adds a second ALU port (no branch, no multiply)
+    parameter bit MEM2       = 1'b0             // W3c: two memory engines: a pair may hold two memory ops
 ) (
     input  logic                             clk,
     input  logic                             rst,
@@ -158,6 +159,11 @@ module qv_issue #(
     output qv_pkg::rs_opnd_t                 o_lsu_opa,    // (LSQ_WAIT) its operands: ready, or the producer's tag
     output qv_pkg::rs_opnd_t                 o_lsu_opb,
     input  logic                             i_lsu_free,   // registered: one memory op at a time
+    // (W3c, MEM2) the second of two memory ops dispatched together (the queue takes both, in order), and room for two
+    output qv_pkg::fu_req_t                  o_lsu_req1,
+    output qv_pkg::rs_opnd_t                 o_lsu_opa1,
+    output qv_pkg::rs_opnd_t                 o_lsu_opb1,
+    input  logic                             i_lsu_free2 = 1'b0,
     output qv_pkg::fu_req_t                  o_div_req,
     input  logic                             i_div_free,   // registered: one divide at a time
 
@@ -404,17 +410,19 @@ module qv_issue #(
     wire s0_fpu  = o_issue && direct && to_fpu;
     // (O4d) the ALU ports left for slot 1: port 0, or (a plain ALU uop) port 1
     wire plain1  = !to_bru1 && !to_lsu1 && !to_fpu1 && !qv_is_mul(i_uop1.alu_op);
+    // (W3c) both slots memory ops: they go to the queue together, slot 1's on the second port (needs room for two)
+    wire mem_pair = MEM2 && to_lsu && to_lsu1;
     wire p0_ok1  = !rs_sel_ab && !s0_p0;
     wire p1_ok1  = (ALU_PORTS > 1) && plain1 && !rs_sel_p1 && !s0_p1;
     wire direct1 = a1_ready && b1_ready && c1_ready
-                && (to_lsu1 ? i_lsu_free
+                && (to_lsu1 ? (mem_pair ? i_lsu_free2 : i_lsu_free)
                     : to_fpu1 ? (!rs_sel_fpu && !s0_fpu)
                     :           (p0_ok1 || p1_ok1));
     wire to_rs1  = (RS_DEPTH > 0) && !to_lsu1 && !direct1;
-    wire to_lsq1 = LSQ_WAIT && to_lsu1 && i_lsu_free;
+    wire to_lsq1 = LSQ_WAIT && to_lsu1 && (mem_pair ? i_lsu_free2 : i_lsu_free);
     wire rs_ok1  = (o_issue && to_rs) ? rs_room2 : rs_room;     // the station's room behind slot 0's push
     wire pair_ok = (DISPATCH_W > 1) && i_uop1_valid && o_issue && i_alloc_ready2 && !SERIALIZE && !i_pb_active
-                && !alone(i_uop) && !alone(i_uop1) && !(to_lsu && to_lsu1) && !(fp_s0 && touches_fp(i_uop1));
+                && !alone(i_uop) && !alone(i_uop1) && !(to_lsu && to_lsu1 && !MEM2) && !(fp_s0 && touches_fp(i_uop1));
     assign o_issue2 = pair_ok && (direct1 || to_lsq1 || (to_rs1 && rs_ok1));
 
     // (read by the CPI stack) the uop waits for room in a full station
@@ -437,11 +445,13 @@ module qv_issue #(
         o_lsu_opb.late  = p2_late;
         o_lsu_opb.tag   = p2_tag;
         o_lsu_opb.value = opb;
-        // (O4c) a pair's memory op may be slot 1's (never both)
-        if (o_issue2 && to_lsu1) begin
+        // (O4c) a pair's memory op may be slot 1's (W3c: both, slot 1's then on the second port)
+        if (o_issue2 && to_lsu1 && !mem_pair) begin
             o_lsu_opa.rdy = a1_ready;  o_lsu_opa.late = q1_late;  o_lsu_opa.tag = q1_tag;  o_lsu_opa.value = opa1;
             o_lsu_opb.rdy = b1_ready;  o_lsu_opb.late = q2_late;  o_lsu_opb.tag = q2_tag;  o_lsu_opb.value = opb1;
         end
+        o_lsu_opa1 = '0;  o_lsu_opa1.rdy = a1_ready;  o_lsu_opa1.late = q1_late;  o_lsu_opa1.tag = q1_tag;  o_lsu_opa1.value = opa1;
+        o_lsu_opb1 = '0;  o_lsu_opb1.rdy = b1_ready;  o_lsu_opb1.late = q2_late;  o_lsu_opb1.tag = q2_tag;  o_lsu_opb1.value = opb1;
         o_src0_a = '0;  o_src0_a.rdy = a_ready;  o_src0_a.tag = p1_tag;  o_src0_a.value = opa;
         o_src0_b = '0;  o_src0_b.rdy = b_ready;  o_src0_b.tag = p2_tag;  o_src0_b.value = opb;
         o_src1_a = '0;  o_src1_a.rdy = a1_ready; o_src1_a.tag = q1_tag;  o_src1_a.value = opa1;
@@ -585,9 +595,11 @@ module qv_issue #(
         if (o_issue2 && direct1 && to_bru1) begin
             o_bru_req = req1; o_bru_req.valid = 1'b1;
         end
-        if (o_issue2 && to_lsu1) begin
+        if (o_issue2 && to_lsu1 && !mem_pair) begin
             o_lsu_req = req1; o_lsu_req.valid = 1'b1;
         end
+        o_lsu_req1       = req1;                                 // (W3c) the second of two memory ops
+        o_lsu_req1.valid = o_issue2 && mem_pair;
         if (o_issue2 && direct1 && to_fpu1) begin
             o_fpu_req       = '0;
             o_fpu_req.valid = 1'b1;
