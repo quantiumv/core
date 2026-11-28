@@ -11,6 +11,8 @@
  * returns memory's dword, the beat protocol (one beat at a time, held with its address until its response, dropped in
  * it, a line's dwords in order, WORDS beats unless one errs), and each refill's answer (the dword its own beat read,
  * and the error).
+ * (W3c) The second lookup (i_addr1: another engine's) is checked the same way every cycle, and a refill may be for
+ * either address (i_fill_sel1).
  */
 module qv_dc_tb;
     parameter int LINES    = 4;
@@ -33,6 +35,9 @@ module qv_dc_tb;
     always #5 clk = ~clk;
 
     logic [31:3] addr = '0;
+    logic [31:3] addr1 = '0;                     // (W3c) the second lookup
+    logic        hit1, fill_sel1 = 1'b0;
+    logic [63:0] dat1;
     logic        hit, busy, fill, fill_err;
     logic [63:0] dat, fill_dat;
     logic        fill_req = 1'b0;
@@ -47,6 +52,7 @@ module qv_dc_tb;
     qv_dc #(.LINES(LINES), .WORDS(WORDS)) dut (
         .clk(clk), .rst(rst),
         .i_addr(addr), .o_hit(hit), .o_dat(dat), .o_busy(busy),
+        .i_addr1(addr1), .o_hit1(hit1), .o_dat1(dat1), .i_fill_sel1(fill_sel1),
         .i_fill_req(fill_req), .o_fill(fill), .o_fill_dat(fill_dat), .o_fill_err(fill_err),
         .i_wr(wr), .i_wr_addr(wr_addr), .i_wr_sel(wr_sel), .i_wr_dat(wr_dat),
         .i_inv(inv), .i_inv_addr(inv_addr), .i_snoop(snoop), .i_snoop_addr(snoop_addr),
@@ -131,19 +137,25 @@ module qv_dc_tb;
             end else if (fill) fail("a fill before the last beat");
         end else if (fill) fail("a fill with no response");
         if (hit && !busy && dat !== mem[addr % MW]) fail($sformatf("hit at %h returns %h, memory %h", addr, dat, mem[addr % MW]));
+        if (hit1 && !busy && dat1 !== mem[addr1 % MW])
+            fail($sformatf("lookup 1: hit at %h returns %h, memory %h", addr1, dat1, mem[addr1 % MW]));
+        if (dut.valid_q[addr1[OB+IW-1:OB]] && dut.tag_q[addr1[OB+IW-1:OB]] == addr1[31:OB+IW] && !hit1)
+            fail("lookup 1: a held line misses");
         @(posedge clk);
         // the testbench's own model of the refill and of memory, at the same edge as the DUT
         if (f_on && (ack || err)) begin
             if (f_next == WORDS - 1 || err) f_on = 1'b0; else f_next++;
         end
         if (fill_req && !busy) begin
-            f_on = 1'b1; f_line = addr[31:OB]; f_word = addr[OB-1:3]; f_next = 0; f_err = 1'b0;
+            f_on = 1'b1; f_next = 0; f_err = 1'b0;
+            if (fill_sel1) begin f_line = addr1[31:OB]; f_word = addr1[OB-1:3]; end
+            else           begin f_line = addr[31:OB];  f_word = addr[OB-1:3];  end
         end
         if (wr)    mem[wr_addr % MW]    = merge(mem[wr_addr % MW], wr_sel, wr_dat);
         if (inv)   mem[inv_addr % MW]   = merge(mem[inv_addr % MW], 8'hFF, {$urandom, $urandom});
         if (snoop) mem[snoop_addr % MW] = merge(mem[snoop_addr % MW], 8'hFF, {$urandom, $urandom});
         @(negedge clk);
-        fill_req = 1'b0; wr = 1'b0; inv = 1'b0; snoop = 1'b0; ack = 1'b0; err = 1'b0;
+        fill_req = 1'b0; fill_sel1 = 1'b0; wr = 1'b0; inv = 1'b0; snoop = 1'b0; ack = 1'b0; err = 1'b0;
     endtask
 
     function automatic logic [31:3] rnd_addr();
@@ -154,6 +166,12 @@ module qv_dc_tb;
     task automatic load(input logic [31:3] a);
         addr = a; #1;
         if (!hit && !busy) fill_req = 1'b1;
+        step();
+    endtask
+    // (W3c) a load at a on the second lookup, the first looking at b meanwhile
+    task automatic load1(input logic [31:3] a, input logic [31:3] b);
+        addr1 = a; addr = b; #1;
+        if (!hit1 && !busy) begin fill_req = 1'b1; fill_sel1 = 1'b1; end
         step();
     endtask
     // look at a in a fresh cycle (realigned to the falling edge, so settle delays never reach the next edge)
@@ -222,15 +240,26 @@ module qv_dc_tb;
         look(29'(4 * WORDS));
         check("error: line not installed", 64'(hit), 64'd0);
 
-        // random: loads, updates, invalidations, snoops (during refills too), errors now and then
+        // 7 (W3c): a miss on the second lookup refills its line, not the first lookup's; then both hit
+        look(29'(5 * WORDS));
+        load1(29'(6 * WORDS + 2), 29'(5 * WORDS)); until_idle();
+        @(negedge clk); addr1 = 29'(6 * WORDS + 2); addr = 29'(5 * WORDS); #1;
+        check("lookup 1: its refill installed its line", 64'(hit1), 64'd1);
+        check("lookup 1: memory's dword", dat1, mem[addr1 % MW]);
+        check("lookup 1: the other address was not refilled", 64'(hit), 64'd0);
+        addr = addr1; #1;
+        check("both lookups hit one line", 64'(hit && hit1 && dat == dat1), 64'd1);
+
+        // random: loads on either lookup, updates, invalidations, snoops (during refills too), errors now and then
         err_pct = 3;
         for (int i = 0; i < 40000; i++) begin
             r = $urandom % 100;
             if (busy) begin
-                addr = rnd_addr();
+                addr = rnd_addr(); addr1 = rnd_addr();
                 if (r < 10) begin snoop = 1'b1; snoop_addr = rnd_addr(); end
                 step();
-            end else if (r < 55) load(rnd_addr());
+            end else if (r < 35) load(rnd_addr());
+            else if (r < 55) load1(rnd_addr(), rnd_addr());
             else if (r < 75) begin wr = 1'b1; wr_addr = rnd_addr(); wr_sel = 8'($urandom); wr_dat = {$urandom, $urandom}; step(); end
             else if (r < 82) begin inv = 1'b1; inv_addr = rnd_addr(); step(); end
             else if (r < 90) begin snoop = 1'b1; snoop_addr = rnd_addr(); step(); end

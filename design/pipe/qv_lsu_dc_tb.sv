@@ -49,6 +49,7 @@ module qv_lsu_dc_tb #(
     logic                    sb_match = 1'b0, sb_beat = 1'b0;
     logic [31:3]             sb_addr;
     logic                    load_near, bus_busy, take;
+    logic                    avail, pa_plain, port_want, drive;   // (W3c)
     logic [(1<<QV_ROB_TAG_W)-1:0] kill_vec = '0;
     logic                    res_valid = 1'b0;
     logic [63:0]             res_addr = '0;
@@ -77,7 +78,8 @@ module qv_lsu_dc_tb #(
         .i_sb_empty(1'b1), .i_sb_match(sb_match), .i_sb_beat(sb_beat),
         .o_sb_addr(sb_addr), .o_load_near(load_near), .o_in_bus(in_bus), .o_take(take),
         .i_dc_hit(dc_hit), .i_dc_dat(dc_dat), .i_dc_busy(dc_busy), .o_dc_fill_req(dc_fill_req),
-        .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(dc_inv)
+        .i_dc_fill(dc_fill), .i_dc_fill_dat(dc_fill_dat), .i_dc_fill_err(dc_fill_err), .o_dc_inv(dc_inv),
+        .o_avail(avail), .o_pa_plain(pa_plain), .o_port_want(port_want), .o_drive(drive)
     );
     qv_dc #(.LINES(4), .WORDS(4)) dc0 (
         .clk(clk), .rst(rst),
@@ -143,6 +145,21 @@ module qv_lsu_dc_tb #(
     // the refill is alone on the port: the LSU drives nothing while the D$ refills
     logic overlap = 1'b0;
     always @(negedge clk) if (!rst && dc_busy && l_cyc) overlap = 1'b1;
+    // (W3c) the outputs a second engine reads, against what they stand for: o_take is o_avail with a request; the port
+    // is driven exactly while o_drive holds and no answer is in; an access or refill that starts was wanted; a plain
+    // RAM access names a dword in the window; and the other one's want never waits for this one's hold (none here)
+    logic w3c_bad = 1'b0;
+    always @(negedge clk) if (!rst) begin
+        if (take !== (avail && req.valid)) begin w3c_bad = 1'b1; $display("W3C take/avail at %0t", $time); end
+        if (l_cyc !== (drive && !(ack || err))) begin w3c_bad = 1'b1; $display("W3C cyc/drive at %0t", $time); end
+        if ((dut.start || dc_fill_req) && !port_want) begin w3c_bad = 1'b1; $display("W3C start/want at %0t", $time); end
+        // (a refill that a drain beat holds off is still wanted)
+        if (port_want && !(dut.start_raw || (dut.dc_go && !dc_hit && !dc_busy))) begin
+            w3c_bad = 1'b1; $display("W3C want at %0t", $time); end
+        if (pa_plain && !(dut.pa_valid && dut.pa_in_window && !dut.atomic_q && !dut.misaligned_q)) begin
+            w3c_bad = 1'b1; $display("W3C plain at %0t", $time); end
+        if (pa_plain && !(dut.state_q == 2'd1 || dut.state_q == 2'd2)) begin w3c_bad = 1'b1; $display("W3C plain state"); end
+    end
 
     // ---------------- helpers ----------------
     logic [QV_ROB_TAG_W-1:0] next_tag = 4'd5;
@@ -401,6 +418,7 @@ module qv_lsu_dc_tb #(
         settle();
         check("the port's protocol held throughout", b(proto_ok), 64'd1);
         check("the LSU never drove the port during a refill", b(overlap), 64'd0);
+        check("(W3c) o_avail, o_drive, o_port_want and o_pa_plain mean what they say", b(w3c_bad), 64'd0);
 
         $display("");
         $display("qv_lsu_dc_tb: %0d passed, %0d failed", pass_count, fail_count);

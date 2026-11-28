@@ -40,6 +40,8 @@ module qv_sb_tb #(parameter bit YIELD_READY = 1'b0,    // 1: P9d's drain rule (Q
     logic        ready, empty;
     logic [31:3] match_addr = '0;
     logic        match;
+    logic [31:3] match_addr1 = '0;               // (W3c) the second engine's match port
+    logic        match1;
     logic        lsu_busy = 1'b0, lsu_inflight = 1'b0, ptw_beat = 1'b0, load_near = 1'b0;
     logic        start_now, start_idle, beat, cyc;
     logic [31:0] addr;
@@ -55,7 +57,7 @@ module qv_sb_tb #(parameter bit YIELD_READY = 1'b0,    // 1: P9d's drain rule (Q
         .clk(clk), .rst(rst),
         .i_push(push), .i_push_addr(push_addr), .i_push_sel(push_sel), .i_push_data(push_data),
         .o_ready(ready), .o_empty(empty),
-        .i_match_addr(match_addr), .o_match(match),
+        .i_match_addr(match_addr), .o_match(match), .i_match_addr1(match_addr1), .o_match1(match1),
         .i_lsu_busy(lsu_busy), .i_lsu_inflight(lsu_inflight), .i_ptw_beat(ptw_beat), .i_load_near(load_near),
         .o_start_now(start_now), .o_start_idle(start_idle), .o_beat(beat), .o_cyc(cyc), .o_addr(addr), .o_dat(dat), .o_sel(sel),
         .i_ack(ack | foreign_ack), .i_err(err),
@@ -200,6 +202,10 @@ module qv_sb_tb #(parameter bit YIELD_READY = 1'b0,    // 1: P9d's drain rule (Q
                 for (int i = e_head; i < e_tail; i++)
                     if (e_addr[i % 4096] == match_addr) m = 1'b1;
                 check("o_match", {63'b0, match}, {63'b0, m});
+                m = 1'b0;
+                for (int i = e_head; i < e_tail; i++)
+                    if (e_addr[i % 4096] == match_addr1) m = 1'b1;
+                check("o_match1", {63'b0, match1}, {63'b0, m});
             end
             if (start_now) begin
                 check("start: not while the LSU is on the bus", {63'b0, lsu_inflight}, 64'd0);
@@ -380,6 +386,7 @@ module qv_sb_tb #(parameter bit YIELD_READY = 1'b0,    // 1: P9d's drain rule (Q
                 lsu_busy  = lsu_inflight || (($urandom % 4) == 0);
                 load_near = ($urandom % 3) == 0;
                 match_addr = $urandom % 32 + 29'h100;
+                match_addr1 = $urandom % 32 + 29'h100;
                 push = (($urandom % 5) < 2);
                 push_addr = $urandom % 32 + 29'h100;
                 push_sel  = $urandom;
