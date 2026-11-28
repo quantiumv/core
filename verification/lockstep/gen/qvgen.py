@@ -515,6 +515,93 @@ def emit_mem_pair(p: Program, recent: list[int]):
     del recent[:-8]
 
 
+def emit_mem2(p: Program, recent: list[int]):
+    """--mem2: what two memory engines (W3c) have to get right. Memory ops back to back, so a dispatch pair holds two
+    and both engines run at once: two streams on different dwords, lines or pages; two accesses to the same, an
+    overlapping or a neighbouring dword (the older must go first); an older access that is misaligned, faults, hits
+    nothing or reaches a device, ahead of a younger one that could go early (it may pass only a plain access to
+    another dword); an address or store data from the load just before; store data from a divide."""
+    a = p.reg()
+    b = p.reg_except(a)
+
+    def other():
+        return p.reg_except(a, b)
+    p.e(f"    addi    x{a}, x27, {p.rng.randrange(0, 0x800, 8)}")
+    p.li(b, p.rng.choice([8, 16, 32, 0x40, 0x400, 0x1000, 0x1008, 0x2000]))   # another dword, line or page
+    p.e(f"    add     x{b}, x{b}, x{a}")
+
+    def ld(base, off=None):
+        mnem, width = p.rng.choice(_LOADS)
+        if off is None:
+            off = p.rng.randrange(0, 16, width)
+        rd = other()
+        p.e(f"    {mnem:<7} x{rd}, {off}(x{base})")
+        recent.append(rd)
+        return rd
+
+    def st(base, off=None, rs=None):
+        mnem, width = p.rng.choice(_STORES)
+        if off is None:
+            off = p.rng.randrange(0, 16, width)
+        p.e(f"    {mnem:<7} x{p.reg_biased(recent) if rs is None else rs}, {off}(x{base})")
+
+    def slow():
+        """an access that is not plain: the younger one beside it must wait for it"""
+        r = p.rng.random()
+        m = other()
+        if r < 0.30:
+            mnem, width = p.rng.choice(_LOADS[:3])            # misaligned: a trap
+            p.e(f"    {mnem:<7} x{other()}, {1 + p.rng.randrange(0, 8, width)}(x{a})")
+        elif r < 0.50:
+            p.e(f"    addi    x{m}, x26, {sign12(p.rng.randrange(0, 0x1000, 8))}")
+            p.e(f"    ld      x{other()}, 0(x{m})")
+        elif r < 0.65:
+            p.li(m, FAR_BASE + p.rng.randrange(0, 0x1000, 8))  # nothing is there
+            st(m, 0)
+        elif r < 0.85 and not p.args.sv39 and not p.args.no_dev_read:
+            p.li(m, 0x0400F018)                                # a device read
+            p.e(f"    lbu     x{other()}, 0(x{m})")
+        elif "a" in p.args.isa:
+            p.e(f"    amoor.d x{other()}, x0, (x{a})")
+        else:
+            ld(a)
+
+    for _ in range(p.rng.randint(3, 7)):
+        r = p.rng.random()
+        if r < 0.22:
+            ld(a); ld(b)                                       # two streams
+        elif r < 0.34:
+            st(a); st(b)
+        elif r < 0.50:
+            off = p.rng.randrange(0, 16, 8)                    # the same dword, a store and a load in either order
+            if p.rng.random() < 0.6:
+                st(a, off + p.rng.randrange(0, 8, 4)); ld(a, off)
+            else:
+                ld(a, off); st(a, off + p.rng.randrange(0, 8, 2))
+        elif r < 0.58:
+            off = p.rng.randrange(0, 16, 8)
+            ld(a, off); ld(a, off + p.rng.choice([0, 4, 8]))   # the same or the next dword
+        elif r < 0.72:
+            slow(); ld(b) if p.rng.random() < 0.7 else st(b)
+        elif r < 0.84:
+            rd = ld(a, p.rng.randrange(0, 16, 8))              # an address from the load just before
+            p.e(f"    andi    x{rd}, x{rd}, 0x3f8")
+            p.e(f"    add     x{rd}, x{rd}, x27")
+            ld(rd, 0); ld(b)
+        elif r < 0.92:
+            rd = ld(a)                                         # store data from the load just before
+            st(b, rs=rd); ld(b)
+        elif "m" in p.args.isa and not p.args.no_div:
+            q = other()
+            p.e(f"    div     x{q}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            off = p.rng.randrange(0, 16, 8)
+            st(a, off, rs=q)                                   # its data late: the loads behind it, same dword or not
+            ld(b); ld(a, off)
+        else:
+            ld(a); ld(b)
+    del recent[:-8]
+
+
 def emit_dc(p: Program, recent: list[int]):
     """--dc: what a D$ inside the core (O5a) has to get right. Two lines of the sandbox 2 KiB apart (the same index in a
     2 KiB direct-mapped D$; 4 or 6 KiB apart in a bigger one), and on them: every dword of a line just missed, a load
@@ -2954,6 +3041,9 @@ def emit_main_body(p: Program):
         if getattr(a, "dc", False) and p.rng.random() < 0.25:
             emit_dc(p, recent)
             return
+        if getattr(a, "mem2", False) and p.rng.random() < 0.30:
+            emit_mem2(p, recent)
+            return
         if have_f and p.rng.random() < 0.25:
             emit_fp(p, recent)
             return
@@ -3166,6 +3256,9 @@ def main():
     ap.add_argument("--dc", action="store_true",
                     help="a quarter of the instructions are runs of loads, stores and atomics on two lines of the "
                          "sandbox 2-6 KiB apart (see emit_dc): for the D$ inside the core (O5a)")
+    ap.add_argument("--mem2", action="store_true",
+                    help="a third of the instructions are runs of memory ops back to back on two bases, with the "
+                         "hazards between two of them that run at once (see emit_mem2): for two memory engines (W3c)")
     ap.add_argument("--ooo", action="store_true",
                     help="a quarter of the instructions are long-latency producers with independent work and their "
                          "consumers behind them (see emit_ooo): for out-of-order issue")
