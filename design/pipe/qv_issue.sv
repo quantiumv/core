@@ -139,6 +139,7 @@ module qv_issue #(
     input  qv_pkg::wb_fp_t                   i_wbf = '0,
     // (LSU_BYPASS) the LSU's writeback: a load's value in its completion cycle
     input  qv_pkg::wb_t                      i_wbl = '0,
+    input  qv_pkg::wb_t                      i_wbl1 = '0,      // W3c: the second engine's
     // (RS_DEPTH) the divider's writeback and the commit bus (commit's regfile write and the committing tag): they
     // wake the station's operands
     input  qv_pkg::wb_t                      i_wbd = '0,
@@ -278,7 +279,7 @@ module qv_issue #(
     localparam logic [QV_NB-1:0] BM   = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
     localparam logic [QV_NB-1:0] BM_F = BM & ~QV_BM_ALU;
     qv_buses_t bus;
-    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);
     wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);
     wire [QV_NB-1:0] byp2 = qv_bus_hit(bus, p2_tag, BM);
     wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F);
@@ -657,6 +658,7 @@ module qv_issue #(
                 .o_has_div(rs_has_div), .o_has_fds(rs_has_fds),
                 .o_used(rs_used),
                 .i_wb(i_wb), .i_wbp(i_wbp), .i_wbl(i_wbl), .i_wbd(i_wbd), .i_wbf(i_wbf), .i_wbc(i_wbc),
+                .i_wbl1(i_wbl1),
                 .i_div_free(i_div_free), .i_fpu_ds_free(i_fpu_ds_free),
                 .o_sel_ab(rs_sel_ab), .o_sel_div(rs_sel_div), .o_sel_fpu(rs_sel_fpu),
                 .o_alu_req(rs_alu_req), .o_bru_req(rs_bru_req), .o_div_req(rs_div_req), .o_fpu_req(rs_fpu_req),

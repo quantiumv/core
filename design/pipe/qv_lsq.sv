@@ -156,7 +156,7 @@ module qv_lsq #(
     // writeback (i_eng_wb) is the LSU bus
     localparam logic [QV_NB-1:0] BM = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
     qv_buses_t bus;
-    assign bus = qv_mkbus(i_wb, i_wbp, i_eng_wb, i_wbd, i_wbf, i_wbc);
+    assign bus = qv_mkbus(i_wb, i_wbp, i_eng_wb, '0, i_wbd, i_wbf, i_wbc);
     rs_opnd_t opa_q [DEPTH];
     rs_opnd_t opb_q [DEPTH];
 

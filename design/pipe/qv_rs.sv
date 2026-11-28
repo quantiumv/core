@@ -63,6 +63,7 @@ module qv_rs #(
     input  qv_pkg::wb_t                      i_wb,             // ALU/BRU
     input  qv_pkg::wb_t                      i_wbp = '0,       // O4d: the second ALU port
     input  qv_pkg::wb_t                      i_wbl,            // LSU
+    input  qv_pkg::wb_t                      i_wbl1 = '0,      // W3c: the second engine's
     input  qv_pkg::wb_t                      i_wbd,            // divider
     input  qv_pkg::wb_fp_t                   i_wbf,            // FPU
     input  qv_pkg::wb_t                      i_wbc,            // commit: an integer rd written to regfile0
@@ -100,7 +101,7 @@ module qv_rs #(
     // qv_opnd_byp and qv_opnd_now over the buses (one copy for issue, the station and the load/store queue).
     localparam logic [QV_NB-1:0] BM = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
     qv_buses_t bus;
-    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);
 
     // ---------------- select ----------------
     qv_rs_kind_e kind    [0:DEPTH-1];

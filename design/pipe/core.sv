@@ -954,6 +954,8 @@ module core
 
     // slow-unit outputs, declared ahead of issue (the LSU's writeback is a bypass source, O2d), the ROB and commit
     wb_t      lsu_wb, div_wb;
+    wb_t      lsu1_wb;                     // (W3c) the second memory engine's writeback ('0 with one engine)
+    assign    lsu1_wb = '0;                // (W3c-3 drives it)
     wb_t      c_bus;                       // commit's regfile write, with the committing tag: wakes the station's late operands
     qv_issue #(.SERIALIZE(SERIALIZE), .BYPASS_EN(BYPASS_EN), .CSR_LATE(CSR_NOSER),
                .LSU_BYPASS(LSQ_DEPTH > 0 && LSQ_BYPASS), .RS_DEPTH(RS_DEPTH),
@@ -986,7 +988,7 @@ module core
         .o_lookup3_tag(l3_tag), .i_lookup3_complete(l3_complete), .i_lookup3_value(l3_value),
         .o_frs1_sel(frs1_sel), .o_frs2_sel(frs2_sel), .o_frs3_sel(frs3_sel),
         .i_frs1_data(frs1_data), .i_frs2_data(frs2_data), .i_frs3_data(frs3_data),
-        .i_wbf(fpu_wb), .o_fpu_req(fpu_req), .i_fpu_ds_free(fpu_ds_free), .i_wbl(lsu_wb),
+        .i_wbf(fpu_wb), .o_fpu_req(fpu_req), .i_fpu_ds_free(fpu_ds_free), .i_wbl(lsu_wb), .i_wbl1(lsu1_wb),
         .i_commit_valid(c_valid), .i_commit_rd(c_rd), .i_commit_rd_wen(c_rd_wen), .i_commit_rd_fp(c_rd_fp),
         .i_commit_tag(c_tag), .i_wbd(div_wb), .i_wbc(c_bus),
         .i_commit2_valid(c2_valid), .i_commit2_rd(c2_rd), .i_commit2_rd_wen(c2_rd_wen), .i_commit2_rd_fp(c2_rd_fp),
@@ -1022,7 +1024,7 @@ module core
         .o_empty(rob_empty), .i_wb(wb_bus), .i_wb2(lsu_wb), .i_wb3(div_wb),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
-        .i_wb4(fpu_wb), .i_wb5(wbp_bus),
+        .i_wb4(fpu_wb), .i_wb5(wbp_bus), .i_wbl1(lsu1_wb),
         .i_lookup3_tag(l3_tag), .o_lookup3_complete(l3_complete), .o_lookup3_value(l3_value),
         .o_head_valid(head_valid), .o_head_entry(head_entry), .o_head_tag(head_tag),
         .o_head_ctrl(head_ctrl), .i_commit_pop(commit_pop),
@@ -1730,9 +1732,9 @@ module core
     begin : g_width_range
         $error("core: COMMIT_W, DISPATCH_W and ALU_PORTS must be 1 or 2");
     end
-    // W3r: qv_pkg's bus functions are written out for its six buses
-    if (QV_NB != 6) begin : g_bus_layout
-        $error("core: qv_pkg has %0d buses, and qv_mkbus, qv_bus_hit and qv_bus_val are written out for 6", QV_NB);
+    // W3r: qv_pkg's bus functions are written out for its seven buses
+    if (QV_NB != 7) begin : g_bus_layout
+        $error("core: qv_pkg has %0d buses, and qv_mkbus, qv_bus_hit and qv_bus_val are written out for 7", QV_NB);
     end
     // O7: tags are sized by the package, so the ROB may be no larger than its depth (QV_ROB_MAX)
     initial if (ROB_DEPTH < 2 || ROB_DEPTH > qv_pkg::QV_ROB_DEPTH || (ROB_DEPTH & (ROB_DEPTH - 1)) != 0)
@@ -1932,7 +1934,7 @@ module core
         if (fpu_wb.valid) assert (rob_holds(fpu_wb.tag, rob_h, rob_t) && !rob0.complete_q[fpu_wb.tag[RIW-1:0]]);
         if (wbp_bus.valid) assert (rob_holds(wbp_bus.tag, rob_h, rob_t) && !rob0.complete_q[wbp_bus.tag[RIW-1:0]]
                                    && !(wb_bus.valid && wb_bus.tag == wbp_bus.tag));
-        assert (bus_unique(qv_mkbus(wb_bus, wbp_bus, lsu_wb, div_wb, fpu_wb, c_bus)));
+        assert (bus_unique(qv_mkbus(wb_bus, wbp_bus, lsu_wb, lsu1_wb, div_wb, fpu_wb, c_bus)));
         // (O3) recovery at execute. In the kill cycle nothing carries a killed tag (no unit request, no offer to the
         // LSU, no writeback: a killed tag is about to be given to a new uop), nothing is dispatched, and the branch is
         // a live, complete, recovered mispredict whose resolved target fetch restarts at
