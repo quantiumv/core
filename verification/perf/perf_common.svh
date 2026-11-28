@@ -25,7 +25,30 @@
 // the monitor, named `stack`, wired to the core's own nets (CORE is the hierarchical path to the core instance)
 // (WIN_CSR: the window's CSR, a localparam of the instantiating module; DCREF/ICREF: the D$ and I$ refill a line,
 // 0 without caches)
+// (W3c) the second memory engine, CORE.g_mem2.lsu1, exists only with QV_PIPE_MEM_ENGINES 2: its view is 0 otherwise
+`ifdef QV_PIPE_MEM_ENGINES
+`define PERF_MEM_ENG `QV_PIPE_MEM_ENGINES
+`else
+`define PERF_MEM_ENG 1
+`endif
 `define PERF_STACK_INST(CORE, BUSWAIT, DCREF, ICREF) \
+    logic pe1_acc, pe1_go, pe1_early, pe1_in_bus, pe1_eld, pe1_est, pe1_hand, pe1_busy; \
+    logic [qv_pkg::QV_ROB_TAG_W-1:0] pe1_acc_tag, pe1_tag; \
+    if (`PERF_MEM_ENG > 1) begin : g_perf_e1 \
+        assign pe1_acc     = CORE.g_mem2.lsu1.accept; \
+        assign pe1_acc_tag = CORE.g_mem2.lsu1.i_req.tag; \
+        assign pe1_go      = CORE.g_mem2.lsu1.start || CORE.g_mem2.lsu1.post_done || CORE.g_mem2.lsu1.done_nobus \
+                             || CORE.g_mem2.lsu1.done_dc || CORE.g_mem2.lsu1.dc_miss; \
+        assign pe1_early   = !CORE.g_mem2.lsu1.at_head; \
+        assign pe1_tag     = CORE.g_mem2.lsu1.tag_q; \
+        assign pe1_in_bus  = CORE.g_mem2.lsu1.in_bus; \
+        assign pe1_eld     = CORE.g_mem2.lsu1.start && !CORE.g_mem2.lsu1.at_head; \
+        assign pe1_est     = CORE.g_mem2.lsu1.post_done && !CORE.g_mem2.lsu1.at_head; \
+        assign pe1_hand    = CORE.g_mem2.lsu1.handoff && CORE.g_mem2.lsu1.accept; \
+        assign pe1_busy    = (CORE.g_mem2.lsu1.state_q == 2'd1) || (CORE.g_mem2.lsu1.state_q == 2'd2); \
+    end else begin : g_perf_e1n \
+        assign {pe1_acc, pe1_go, pe1_early, pe1_in_bus, pe1_eld, pe1_est, pe1_hand, pe1_busy, pe1_acc_tag, pe1_tag} = '0; \
+    end \
     perf_stack #(.WIN_CSR(WIN_CSR), .TAG_W(qv_pkg::QV_ROB_TAG_W)) stack ( \
         .clk(clk), .rst(rst), \
         .commit(CORE.commit_now_w), .instr_retired(CORE.c_instr_retired), \
@@ -79,7 +102,11 @@
         .fb_pop2(CORE.fetch0.fb_pop2), .fb_push2(CORE.fetch0.fb_push2), \
         .fb_flush(CORE.fetch_redirect), .lsu_in_bus(CORE.lsu0.in_bus), .dc_refill(DCREF), .ic_refill(ICREF), \
         .sb_resp(CORE.sb_beat && (CORE.wb_mem_ack_i || CORE.wb_mem_err_i)), \
-        .sb_b2b(CORE.sb_beat && CORE.sb_cyc && (CORE.wb_mem_ack_i || CORE.wb_mem_err_i)) \
+        .sb_b2b(CORE.sb_beat && CORE.sb_cyc && (CORE.wb_mem_ack_i || CORE.wb_mem_err_i)), \
+        .e1_acc(pe1_acc), .e1_acc_tag(pe1_acc_tag), .e1_go(pe1_go), .e1_go_early(pe1_early), .e1_go_tag(pe1_tag), \
+        .e1_in_bus(pe1_in_bus), .e1_early_ld(pe1_eld), .e1_early_st(pe1_est), .e1_handoff(pe1_hand), \
+        .mem_pair(CORE.issue_fire2 && CORE.issue0.mem_pair), \
+        .e_both(pe1_busy && ((CORE.lsu0.state_q == 2'd1) || (CORE.lsu0.state_q == 2'd2))) \
     );
 `define PERF_STACK_REPORT(STACK, MEM_ARRAY, ADDR) \
     begin \
