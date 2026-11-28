@@ -108,7 +108,7 @@
   },
   {
    "name": "a slot-1 memory op ignores the LSU's room",
-   "old": "&& (to_lsu1 ? i_lsu_free\n",
+   "old": "&& (to_lsu1 ? (mem_pair ? i_lsu_free2 : i_lsu_free)\n",
    "new": "&& (to_lsu1 ? 1'b1\n"
   },
   {
@@ -118,7 +118,7 @@
   },
   {
    "name": "the queue takes slot 1 when full",
-   "old": "wire to_lsq1 = LSQ_WAIT && to_lsu1 && i_lsu_free;",
+   "old": "wire to_lsq1 = LSQ_WAIT && to_lsu1 && (mem_pair ? i_lsu_free2 : i_lsu_free);",
    "new": "wire to_lsq1 = LSQ_WAIT && to_lsu1;"
   },
   {
@@ -163,7 +163,7 @@
   },
   {
    "name": "two memory ops pair",
-   "old": " && !(to_lsu && to_lsu1) &&",
+   "old": " && !(to_lsu && to_lsu1 && !MEM2) &&",
    "new": " &&"
   },
   {
