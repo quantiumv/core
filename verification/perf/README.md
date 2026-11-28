@@ -1174,6 +1174,45 @@ entries). Knob on, against the committed CSVs (SoC unless named; W3.0's W3b step
   - two-entry answers in every run, counted by `lockstep_side` (`LOCKSTEP_FB2`: 6.9 M, 7.6 M, 3.3 M and 3.5 M);
   - with the knob off, 60 each in `soc` at delay 0 and `cache` at delay 8 pass.
 
+### W3r-1: the bus array (no change, measured)
+
+W3r is split (user, 2026-11-28). Its first part, before W3c, puts the buses a waiting operand listens to into one array
+in `qv_pkg` (`qv_buses_t`: the ALU ports, the LSU's writeback, the divider, the FPU and commit, each a valid, a tag and
+a value). Issue's resolvers, the station, the load/store queue and the ROB's write ports all read it, so W3c's second
+LSU writeback and W3g's third ALU port each become a count in `qv_pkg` and a port. The per-slot loops for dispatch and
+for commit come just before W3f and W3e.
+
+- **Nothing moves.**
+  - With every knob at its default, all ten CSVs (M and S) are byte-identical to the committed ones.
+  - At the O4 identity point (`COMMIT_W`, `DISPATCH_W` and `ALU_PORTS` at 1) and with W3a and W3b on, all ten are
+    identical to the same runs on `o4` before the change (`7721564`).
+- **The rules rely on one bus a tag:** a tag has one producer, which writes back once, before it commits. `core.sv`
+  now asserts this over the whole array; before, it checked only the two ALU ports.
+- **Simulation cost.** Written as loops, the array's two helpers made whole-core Icarus runs about twice as slow, so
+  they are written out bus by bus for the six buses (`core.sv` checks the count). Icarus now runs the core 5-10 %
+  slower than before; Verilator is not affected.
+
+**The gate:**
+- Regress: 244 / 244 at the defaults, at the O4 identity point, and with W3a and W3b on.
+- Lint clean.
+- RVFI diff: 150 / 150 (50 seeds in each of the three configurations).
+- Module proofs: all 55 tasks pass and all 145 mutants are caught. One of them, `fetch_epoch_aba`, takes its file from
+  git; in the gate's snapshot that failed, so it was run on its own.
+- Mutants:
+  - 44 spec patterns re-anchored onto the array, and 6 of `run.sh`'s sed mutants. Three now name the faults the array
+    can have: the same-cycle value not taken off ALU port 0 (in two specs), and the station not hearing port 1.
+  - `check_patterns.py` now also checks that each of `run.sh`'s sed mutants changes its file; one did not, before it
+    was re-anchored.
+  - The 27 unit specs on the five files: every mutant killed or (annotated) equivalent. `f5_lockstep` [6] is killed.
+- Lockstep, all passing:
+  - the main profile (`--pair --ooo --xr --win`, interrupts, debug), 500 programs in each of the four configurations;
+  - the late modes, 300 x 4; the M-mode body, 200 x 4; `COMMIT_W`, `DISPATCH_W` and `ALU_PORTS` at 1, 100 x 4;
+  - W3a and W3b on in `soc`, 100 each at delays 0 and 8 (with `--win16`): 2.3 M and 2.4 M two-entry fetch answers,
+    281 k and 431 k back-to-back drain beats;
+  - the corpora x 4: ACT (426), ACT with firmware and 100 random programs (307), smc, irq, and dbg (200).
+- riscv-formal `pipe-w2`: `causal`, `pc_fwd` and `pc_bwd` of channel 0, and `causal` and `pc_bwd` of channel 1, PASS;
+  `pc_fwd_ch1` and `unique` (both channels) are still running.
+
 ## CPI stack
 
 `perf_stack.sv` (instantiated by `perf_tb.sv`, not part of the reference build) splits every cycle of a
