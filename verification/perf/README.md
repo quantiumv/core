@@ -1210,8 +1210,9 @@ for commit come just before W3f and W3e.
   - W3a and W3b on in `soc`, 100 each at delays 0 and 8 (with `--win16`): 2.3 M and 2.4 M two-entry fetch answers,
     281 k and 431 k back-to-back drain beats;
   - the corpora x 4: ACT (426), ACT with firmware and 100 random programs (307), smc, irq, and dbg (200).
-- riscv-formal `pipe-w2`: `causal`, `pc_fwd` and `pc_bwd` of channel 0, and `causal` and `pc_bwd` of channel 1, PASS;
-  `pc_fwd_ch1` and `unique` (both channels) are still running.
+- riscv-formal `pipe-w2`: `causal`, `pc_fwd` and `pc_bwd` of channel 0, and `causal` and `pc_bwd` of channel 1, PASS.
+  `pc_fwd_ch1` and `unique` (both channels) reached their last step (15, and 22) and stopped there at the sweep's 4 h
+  cap, with every earlier step passing: bounded one step short, not proven.
 
 ## CPI stack
 
