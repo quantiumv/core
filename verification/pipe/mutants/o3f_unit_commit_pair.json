@@ -19,8 +19,8 @@
  "mutants": [
   {
    "name": "a recovered second redirects again",
-   "old": "i_head1_entry.mispredict && !i_head1_entry.recovered",
-   "new": "i_head1_entry.mispredict"
+   "old": "        assign s_mp[k]   = e.mispredict && !e.recovered;",
+   "new": "        assign s_mp[k]   = e.mispredict && ((k != 0) || !e.recovered);"
   }
  ]
 }

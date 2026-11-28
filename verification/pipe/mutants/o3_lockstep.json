@@ -101,8 +101,8 @@
   {
    "name": "commit: a recovered mispredict redirects again (to the same target: time only)",
    "file": "qv_commit.sv",
-   "old": "i_head_entry.mispredict && !i_head_entry.recovered",
-   "new": "i_head_entry.mispredict",
+   "old": "|| s_mp[0] ||",
+   "new": "|| he0.mispredict ||",
    "equivalent": true,
    "why": "commit then redirects to the resolved target fetch already restarted at: the same instructions retire, later"
   },

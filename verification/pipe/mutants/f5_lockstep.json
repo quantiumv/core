@@ -110,7 +110,7 @@
   {
    "name": "commit: an FPU op's flags are never accrued",
    "file": "qv_commit.sv",
-   "old": "? i_head_entry.fflags\n",
+   "old": "? he0.fflags\n",
    "new": "? 5'b0\n"
   },
   {

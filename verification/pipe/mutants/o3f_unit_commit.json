@@ -19,8 +19,8 @@
  "mutants": [
   {
    "name": "a recovered mispredict redirects again",
-   "old": "i_head_entry.mispredict && !i_head_entry.recovered",
-   "new": "i_head_entry.mispredict"
+   "old": "|| s_mp[0] ||",
+   "new": "|| he0.mispredict ||"
   }
  ]
 }

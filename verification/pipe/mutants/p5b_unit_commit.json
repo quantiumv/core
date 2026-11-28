@@ -24,13 +24,13 @@
   },
   {
    "name": "store-class ops never clear it",
-   "old": "end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin",
-   "new": "end else if ((1'b0) || (commit2 && i_head1_ctrl.is_store_class)) begin"
+   "old": "end else if (|(ret & s_stc)) begin",
+   "new": "end else if ((1'b0) || |(ret[NS-1:1] & s_stc[NS-1:1])) begin"
   },
   {
    "name": "a faulting store-class op does not clear it",
-   "old": "end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin",
-   "new": "end else if ((commit && i_head_ctrl.is_store_class && !is_trap) || (commit2 && i_head1_ctrl.is_store_class)) begin"
+   "old": "end else if (|(ret & s_stc)) begin",
+   "new": "end else if ((commit && i_head_ctrl.is_store_class && !is_trap) || |(ret[NS-1:1] & s_stc[NS-1:1])) begin"
   },
   {
    "name": "the address is the aligned RVFI address",
@@ -39,18 +39,18 @@
   },
   {
    "name": "any trap clears it",
-   "old": "end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin",
-   "new": "end else if ((commit && (i_head_ctrl.is_store_class || is_trap)) || (commit2 && i_head1_ctrl.is_store_class)) begin"
+   "old": "end else if (|(ret & s_stc)) begin",
+   "new": "end else if ((commit && (i_head_ctrl.is_store_class || is_trap)) || |(ret[NS-1:1] & s_stc[NS-1:1])) begin"
   },
   {
    "name": "mret clears it",
-   "old": "end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin",
-   "new": "end else if ((commit && (i_head_ctrl.is_store_class || is_mret)) || (commit2 && i_head1_ctrl.is_store_class)) begin"
+   "old": "end else if (|(ret & s_stc)) begin",
+   "new": "end else if ((commit && (i_head_ctrl.is_store_class || is_mret)) || |(ret[NS-1:1] & s_stc[NS-1:1])) begin"
   },
   {
    "name": "an incomplete store-class head clears it",
-   "old": "end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin",
-   "new": "end else if ((i_head_valid && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin"
+   "old": "end else if (|(ret & s_stc)) begin",
+   "new": "end else if ((i_head_valid && i_head_ctrl.is_store_class) || |(ret[NS-1:1] & s_stc[NS-1:1])) begin"
   },
   {
    "name": "an incomplete LR sets it",
@@ -59,8 +59,8 @@
   },
   {
    "name": "a load clears it",
-   "old": "end else if ((commit && i_head_ctrl.is_store_class) || (commit2 && i_head1_ctrl.is_store_class)) begin",
-   "new": "end else if ((commit && (i_head_ctrl.is_store_class || is_lsu)) || (commit2 && i_head1_ctrl.is_store_class)) begin"
+   "old": "end else if (|(ret & s_stc)) begin",
+   "new": "end else if ((commit && (i_head_ctrl.is_store_class || is_lsu)) || |(ret[NS-1:1] & s_stc[NS-1:1])) begin"
   },
   {
    "name": "reservation address not updated by a second LR",
