@@ -1,0 +1,47 @@
+{
+ "dut": "design/pipe/qv_lsq2.sv",
+ "tb": "design/pipe/qv_lsq2_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_lsq2.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_lsq2_tb.OPW=1"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "slot 1 offered without slot 0",
+   "old": "s1.valid = s0.valid && (s1_q",
+   "new": "s1.valid = (s1_q"
+  },
+  {
+   "name": "slot 1's operands are not checked",
+   "old": "wire s_ok1  = !OPW || ((sa1.rdy || qv_opnd_byp(sa1, bus, BM)) && (sb1.rdy || qv_opnd_byp(sb1, bus, BM)));",
+   "new": "wire s_ok1  = 1'b1;"
+  },
+  {
+   "name": "issue's second request is passed through without its operands",
+   "old": "wire in_ok2 = !OPW || (i_opa2.rdy && i_opb2.rdy);",
+   "new": "wire in_ok2 = 1'b1;"
+  },
+  {
+   "name": "the second push's operand is not captured",
+   "old": "                        opa_q[tail1_i] <= qv_opnd_wake(i_opa2, bus);\n",
+   "new": "                        opa_q[tail1_i] <= i_opa2;\n"
+  },
+  {
+   "name": "slot 1 takes slot 0's operand value",
+   "old": "            s1.a = qv_opnd_now(sa1, bus, BM);",
+   "new": "            s1.a = qv_opnd_now(sa, bus, BM);"
+  }
+ ]
+}

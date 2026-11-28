@@ -1,0 +1,131 @@
+{
+ "dut": "design/pipe/qv_lsq2.sv",
+ "tb": "design/pipe/qv_lsq2_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_lsq2.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "the match is not age-filtered (a younger posted store counts)",
+   "old": "phit0[i] = done_q[i] && ({1'b0, pos} < pos0) && r.posted",
+   "new": "phit0[i] = done_q[i] && r.posted"
+  },
+  {
+   "name": "engine 1's match is not age-filtered",
+   "old": "phit1[i] = done_q[i] && ({1'b0, pos} < pos1) && r.posted",
+   "new": "phit1[i] = done_q[i] && r.posted"
+  },
+  {
+   "name": "the match ignores the done bit",
+   "old": "phit0[i] = done_q[i] && ({1'b0, pos} < pos0)",
+   "new": "phit0[i] = ({1'b0, pos} < pos0)"
+  },
+  {
+   "name": "the cross-engine rule is off for engine 0",
+   "old": "wire x_ok0 = !(ev_q[1] && !older0) || (i_eng1_plain && (i_eng1_addr != i_eng0_addr));",
+   "new": "wire x_ok0 = 1'b1;"
+  },
+  {
+   "name": "the cross-engine rule is off for engine 1",
+   "old": "wire x_ok1 = !(ev_q[0] && older0)  || (i_eng0_plain && (i_eng0_addr != i_eng1_addr));",
+   "new": "wire x_ok1 = 1'b1;"
+  },
+  {
+   "name": "the cross-engine rule ignores the other's dword",
+   "old": "wire x_ok0 = !(ev_q[1] && !older0) || (i_eng1_plain && (i_eng1_addr != i_eng0_addr));",
+   "new": "wire x_ok0 = !(ev_q[1] && !older0) || i_eng1_plain;"
+  },
+  {
+   "name": "the cross-engine rule ignores plain",
+   "old": "wire x_ok1 = !(ev_q[0] && older0)  || (i_eng0_plain && (i_eng0_addr != i_eng1_addr));",
+   "new": "wire x_ok1 = !(ev_q[0] && older0)  || (i_eng0_addr != i_eng1_addr);"
+  },
+  {
+   "name": "the cross-engine rule holds back the older engine",
+   "old": "wire x_ok0 = !(ev_q[1] && !older0)",
+   "new": "wire x_ok0 = !(ev_q[1] && older0)"
+  },
+  {
+   "name": "age inverted",
+   "old": "wire        older0 = (pos0 < pos1);",
+   "new": "wire        older0 = (pos0 > pos1);"
+  },
+  {
+   "name": "engine 1 always takes slot 1",
+   "old": "wire e1_s0 = i_eng1_avail && !i_eng0_avail;",
+   "new": "wire e1_s0 = 1'b0;"
+  },
+  {
+   "name": "engine 1 records slot 1 when it took slot 0",
+   "old": "ep_q[1] <= e1_s0 ? send_q : send1_q;",
+   "new": "ep_q[1] <= send1_q;"
+  },
+  {
+   "name": "a done bit is not cleared at a push",
+   "old": "                done_q[tail_i]    <= 1'b0;\n",
+   "new": ""
+  },
+  {
+   "name": "the second push's done bit is not cleared",
+   "old": "                    done_q[tail1_i]    <= 1'b0;\n",
+   "new": ""
+  },
+  {
+   "name": "a completion of engine 1 is not marked done",
+   "old": "if (c1) begin done_q[ep1_i] <= 1'b1; ev_q[1] <= 1'b0; end",
+   "new": "if (c1) begin ev_q[1] <= 1'b0; end"
+  },
+  {
+   "name": "engine 1's copy is not bypassed to the head",
+   "old": ": (copy_q[1] && cidx_q[1] == head_i)  ? i_eng1_res : res_q[head_i];",
+   "new": ": res_q[head_i];"
+  },
+  {
+   "name": "engine 1's copy is never stored",
+   "old": "            if (copy_q[1]) res_q[cidx_q[1]] <= i_eng1_res;\n",
+   "new": ""
+  },
+  {
+   "name": "the second push is lost",
+   "old": "                    req_q[tail1_i]     <= i_req2;\n",
+   "new": ""
+  },
+  {
+   "name": "the second push's barrier is not copied",
+   "old": "                    bar_q[tail1_i]     <= lbar_q && !retires(lbar_tag_q);\n",
+   "new": "                    bar_q[tail1_i]     <= 1'b0;\n"
+  },
+  {
+   "name": "o_free2 is room for one",
+   "old": "assign o_free2 = (count <= (IW + 1)'(DEPTH - 2));",
+   "new": "assign o_free2 = (count <= (IW + 1)'(DEPTH - 1));"
+  },
+  {
+   "name": "a kill leaves an engine holding its killed entry",
+   "old": "                if (ev_q[0] && !t0 && pos0 >= keep) ev_q[0] <= 1'b0;\n",
+   "new": ""
+  },
+  {
+   "name": "a barrier is cleared by the second retirement only when it is the head's",
+   "old": "        return (bar_retire && i_pop_tag == t) || (bar_retire2 && i_pop2_tag == t);",
+   "new": "        return (bar_retire && i_pop_tag == t);"
+  },
+  {
+   "name": "two takes advance the send pointer by one",
+   "old": "wire [IW:0] sends = (IW + 1)'(t0) + (IW + 1)'(t1);",
+   "new": "wire [IW:0] sends = (IW + 1)'(t0 || t1);"
+  }
+ ]
+}
