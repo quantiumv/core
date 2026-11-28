@@ -242,7 +242,9 @@ module soc (
 `else
     localparam bit SOC_FETCH16 = (`QV_PIPE_FETCH16 != 0);
 `endif
-    logic [63:0] core_wb_fetch_dat_hi;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [63:0] core_wb_fetch_dat_hi;      // (the reference core has no upper fetch dword)
+    /* verilator lint_on UNUSEDSIGNAL */
     // (O5a) the pipelined core with its own D$ (QV_PIPE_DCACHE, the same default as design/pipe/core.sv): the D$ on
     // the bus is then left out (cache0's data port goes straight to memory, as the D$ would forward a miss), and the
     // Debug Module's writes to RAM empty their line from the core's D$
