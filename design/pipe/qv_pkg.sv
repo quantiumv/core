@@ -429,47 +429,107 @@ package qv_pkg;
         rs_opnd_t                c;
     } rs_entry_t;
 
-    // O1/O4: the rules for an operand that waits for its producer, shared by issue's station (qv_rs) and the
-    // load/store queue (qv_lsq). The buses: wb the ALU/BRU's (port 0), wbp the second ALU port's (O4d; '0 without
-    // it), wbl the LSU's, wbd the divider's, wbf the FPU's, wbc commit's (an integer rd written to regfile0).
-    // An operand's next state takes the first bus that carries its producer's tag, a late one only the commit bus
-    // (its unit's writeback is just the ALU's pass of the source operand).
+    // W3r: the buses an operand waits on, as one array, shared by issue's resolvers, its station (qv_rs) and the
+    // load/store queue (qv_lsq). Bus i carries a result for the ROB tag it names:
+    //   QV_BI_ALU + k  ALU port k (port 0 also takes branches; port 1 is O4d's, '0 without it)
+    //   QV_BI_LSU + k  the LSU's writeback k
+    //   QV_BI_DIV      the divider's
+    //   QV_BI_FPU      the FPU's (its value: the flags go to the ROB only)
+    //   QV_BI_CMT      commit's: an integer rd written to regfile0 (the only bus a late operand wakes on: a CSR
+    //                  op's unit writeback is just the ALU's pass of its source operand)
+    // A tag has one producer, which writes back once and before it commits, so at most one bus carries a tag in a
+    // cycle (core.sv asserts it); where several could, the lowest-numbered one wins.
+    // qv_mkbus, qv_bus_hit and qv_bus_val below are written out bus by bus for these counts (core.sv checks QV_NB).
+    localparam int QV_NB_ALU = 2;
+    localparam int QV_NB_LSU = 1;
+    localparam int QV_BI_ALU = 0;
+    localparam int QV_BI_LSU = QV_BI_ALU + QV_NB_ALU;
+    localparam int QV_BI_DIV = QV_BI_LSU + QV_NB_LSU;
+    localparam int QV_BI_FPU = QV_BI_DIV + 1;
+    localparam int QV_BI_CMT = QV_BI_FPU + 1;
+    localparam int QV_NB     = QV_BI_CMT + 1;
+
+    typedef struct packed {
+        logic                    valid;
+        logic [QV_ROB_TAG_W-1:0] tag;
+        logic [63:0]             value;
+    } qv_wbus_t;
+    typedef qv_wbus_t [QV_NB-1:0] qv_buses_t;
+
+    localparam logic [QV_NB-1:0] QV_BM_ALL = '1;
+    localparam logic [QV_NB-1:0] QV_BM_ALU = QV_NB'(((1 << QV_NB_ALU) - 1) << QV_BI_ALU);
+    localparam logic [QV_NB-1:0] QV_BM_LSU = QV_NB'(((1 << QV_NB_LSU) - 1) << QV_BI_LSU);
+    localparam logic [QV_NB-1:0] QV_BM_FPU = QV_NB'(1 << QV_BI_FPU);
+    localparam logic [QV_NB-1:0] QV_BM_CMT = QV_NB'(1 << QV_BI_CMT);
+
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic rs_opnd_t qv_opnd_wake(input rs_opnd_t o, input wb_t wb, input wb_t wbp, input wb_t wbl,
-                                              input wb_t wbd, input wb_fp_t wbf, input wb_t wbc);
-        rs_opnd_t n;
+    // the array from the units' writebacks (only valid, tag and value are read)
+    function automatic qv_buses_t qv_mkbus(input wb_t wb, input wb_t wbp, input wb_t wbl, input wb_t wbd,
+                                           input wb_fp_t wbf, input wb_t wbc);
+        qv_buses_t b;
+        b[QV_BI_ALU]     = {wb.valid,  wb.tag,  wb.value};
+        b[QV_BI_ALU + 1] = {wbp.valid, wbp.tag, wbp.value};
+        b[QV_BI_LSU]     = {wbl.valid, wbl.tag, wbl.value};
+        b[QV_BI_DIV]     = {wbd.valid, wbd.tag, wbd.value};
+        b[QV_BI_FPU]     = {wbf.valid, wbf.tag, wbf.value};
+        b[QV_BI_CMT]     = {wbc.valid, wbc.tag, wbc.value};
+        return b;
+    endfunction
+
+    // the buses an operand may be taken off in the very cycle they carry its producer: the ALU ports' and the FPU's
+    // with BYPASS_EN, the LSU's with LSU_BYPASS as well; never the divider's or commit's (they make it ready from the
+    // next cycle, as the ROB lookup does for issue)
+    function automatic logic [QV_NB-1:0] qv_byp_mask(input logic bypass_en, input logic lsu_bypass);
+        return (bypass_en ? (QV_BM_ALU | QV_BM_FPU) : '0) | ((bypass_en && lsu_bypass) ? QV_BM_LSU : '0);
+    endfunction
+
+    // the buses among m that carry tag t now. (These two are written out bus by bus: as loops they make a whole-core
+    // simulation about half as fast under Icarus, which runs them some hundred times a cycle. An element is copied
+    // before its fields are read, also for Icarus.)
+    function automatic logic [QV_NB-1:0] qv_bus_hit(input qv_buses_t b, input logic [QV_ROB_TAG_W-1:0] t,
+                                                    input logic [QV_NB-1:0] m);
+        logic [QV_NB-1:0] h;
+        qv_wbus_t         a0, a1, l0, dv, fp, cm;
+        a0 = b[QV_BI_ALU]; a1 = b[QV_BI_ALU + 1]; l0 = b[QV_BI_LSU]; dv = b[QV_BI_DIV]; fp = b[QV_BI_FPU]; cm = b[QV_BI_CMT];
+        h[QV_BI_ALU]     = m[QV_BI_ALU]     && a0.valid && (a0.tag == t);
+        h[QV_BI_ALU + 1] = m[QV_BI_ALU + 1] && a1.valid && (a1.tag == t);
+        h[QV_BI_LSU]     = m[QV_BI_LSU]     && l0.valid && (l0.tag == t);
+        h[QV_BI_DIV]     = m[QV_BI_DIV]     && dv.valid && (dv.tag == t);
+        h[QV_BI_FPU]     = m[QV_BI_FPU]     && fp.valid && (fp.tag == t);
+        h[QV_BI_CMT]     = m[QV_BI_CMT]     && cm.valid && (cm.tag == t);
+        return h;
+    endfunction
+
+    // the value on the lowest-numbered bus in h (0 with none)
+    function automatic logic [63:0] qv_bus_val(input qv_buses_t b, input logic [QV_NB-1:0] h);
+        qv_wbus_t a0, a1, l0, dv, fp, cm;
+        a0 = b[QV_BI_ALU]; a1 = b[QV_BI_ALU + 1]; l0 = b[QV_BI_LSU]; dv = b[QV_BI_DIV]; fp = b[QV_BI_FPU]; cm = b[QV_BI_CMT];
+        return h[QV_BI_ALU] ? a0.value : h[QV_BI_ALU + 1] ? a1.value : h[QV_BI_LSU] ? l0.value
+             : h[QV_BI_DIV] ? dv.value : h[QV_BI_FPU] ? fp.value : h[QV_BI_CMT] ? cm.value : 64'b0;
+    endfunction
+
+    // O1/O4: the rules for an operand that waits for its producer. Its next state takes the bus that carries its
+    // producer's tag (a late one only the commit bus) ...
+    function automatic rs_opnd_t qv_opnd_wake(input rs_opnd_t o, input qv_buses_t b);
+        rs_opnd_t         n;
+        logic [QV_NB-1:0] h;
         n = o;
-        if (!o.rdy) begin
-            if (wbc.valid && wbc.tag == o.tag) begin
-                n.rdy = 1'b1; n.value = wbc.value;
-            end else if (!o.late) begin
-                if (wb.valid && wb.tag == o.tag)        begin n.rdy = 1'b1; n.value = wb.value;  end
-                else if (wbp.valid && wbp.tag == o.tag) begin n.rdy = 1'b1; n.value = wbp.value; end
-                else if (wbl.valid && wbl.tag == o.tag) begin n.rdy = 1'b1; n.value = wbl.value; end
-                else if (wbd.valid && wbd.tag == o.tag) begin n.rdy = 1'b1; n.value = wbd.value; end
-                else if (wbf.valid && wbf.tag == o.tag) begin n.rdy = 1'b1; n.value = wbf.value; end
-            end
+        h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);
+        if (!o.rdy && (h != '0)) begin
+            n.rdy   = 1'b1;
+            n.value = qv_bus_val(b, h);
         end
         return n;
     endfunction
 
-    // A waiting operand may still be taken in this cycle off a same-cycle bypass source (BYPASS_EN; the LSU's
-    // writeback only with LSU_BYPASS) ...
-    function automatic logic qv_opnd_byp(input rs_opnd_t o, input wb_t wb, input wb_t wbp, input wb_t wbl,
-                                         input wb_fp_t wbf, input logic bypass_en, input logic lsu_bypass);
-        return !o.late && bypass_en && ((wb.valid && wb.tag == o.tag) || (wbp.valid && wbp.tag == o.tag)
-                                        || (wbf.valid && wbf.tag == o.tag)
-                                        || (lsu_bypass && wbl.valid && wbl.tag == o.tag));
+    // ... it may still be taken in this cycle off a same-cycle source (m: qv_byp_mask) ...
+    function automatic logic qv_opnd_byp(input rs_opnd_t o, input qv_buses_t b, input logic [QV_NB-1:0] m);
+        return !o.late && (qv_bus_hit(b, o.tag, m) != '0);
     endfunction
 
     // ... with this value (an operand that is ready, or one qv_opnd_byp takes now)
-    function automatic logic [63:0] qv_opnd_now(input rs_opnd_t o, input wb_t wb, input wb_t wbp, input wb_t wbl,
-                                                input wb_fp_t wbf);
-        if (o.rdy)                         return o.value;
-        if (wb.valid && wb.tag == o.tag)   return wb.value;
-        if (wbp.valid && wbp.tag == o.tag) return wbp.value;
-        if (wbf.valid && wbf.tag == o.tag) return wbf.value;
-        return wbl.value;
+    function automatic logic [63:0] qv_opnd_now(input rs_opnd_t o, input qv_buses_t b, input logic [QV_NB-1:0] m);
+        return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
 

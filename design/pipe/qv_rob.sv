@@ -245,10 +245,25 @@ module qv_rob #(
 
     wire [PTR_W-1:0] head_next = head_q + PTR_W'(pop) + PTR_W'(pop2);
     wire [IDX_W-1:0] wb_idx    = i_wb.tag[IDX_W-1:0];
-    wire [IDX_W-1:0] wb2_idx   = i_wb2.tag[IDX_W-1:0];
-    wire [IDX_W-1:0] wb3_idx   = i_wb3.tag[IDX_W-1:0];
     wire [IDX_W-1:0] wb4_idx   = i_wb4.tag[IDX_W-1:0];
-    wire [IDX_W-1:0] wb5_idx   = i_wb5.tag[IDX_W-1:0];
+
+    // (W3r) the writeback ports as qv_pkg's bus array, for value and completion (port 0, the ALU/BRU's, also carries
+    // a mispredict and its resolved target; the FPU's its flags; the array's commit bus is not a writeback)
+    qv_buses_t wbus;
+    assign wbus = qv_mkbus(i_wb, i_wb5, i_wb2, i_wb3, i_wb4, '0);
+    logic [QV_NB-1:0] wb_v;
+    logic [IDX_W-1:0] wb_i [QV_NB];
+    logic [63:0]      wb_x [QV_NB];
+    always_comb
+        for (int i = 0; i < QV_NB; i++) begin : wbp
+            /* verilator lint_off UNUSEDSIGNAL */
+            qv_wbus_t w;                          // (a tag's wrap bit is not needed to index)
+            /* verilator lint_on UNUSEDSIGNAL */
+            w       = wbus[i];
+            wb_v[i] = w.valid && (i != QV_BI_CMT);
+            wb_i[i] = w.tag[IDX_W-1:0];
+            wb_x[i] = w.value;
+        end
 
     // (O3) the branch's return-address-stack snapshot
     wire [IDX_W-1:0] kill_idx = i_kill_tag[IDX_W-1:0];
@@ -313,31 +328,20 @@ module qv_rob #(
                     snap_q[tail1_idx]       <= i_alloc2_snap;
                 end
             end
+            for (int i = 0; i < QV_NB; i++)
+                if (wb_v[i] && !i_flush) begin
+                    value_q[wb_i[i]]    <= wb_x[i];
+                    complete_q[wb_i[i]] <= 1'b1;
+                end
             if (i_wb.valid && !i_flush) begin
-                value_q[wb_idx]    <= i_wb.value;
-                complete_q[wb_idx] <= 1'b1;
                 if (i_wb.mispredict) begin
                     next_pc_q[wb_idx]    <= i_wb.next_pc;
                     mispredict_q[wb_idx] <= 1'b1;
                     recovered_q[wb_idx]  <= i_wb_recover;
                 end
             end
-            if (i_wb2.valid && !i_flush) begin
-                value_q[wb2_idx]    <= i_wb2.value;
-                complete_q[wb2_idx] <= 1'b1;
-            end
-            if (i_wb3.valid && !i_flush) begin
-                value_q[wb3_idx]    <= i_wb3.value;
-                complete_q[wb3_idx] <= 1'b1;
-            end
             if (i_wb4.valid && !i_flush) begin
-                value_q[wb4_idx]    <= i_wb4.value;
                 fflags_q[wb4_idx]   <= i_wb4.flags;
-                complete_q[wb4_idx] <= 1'b1;
-            end
-            if (i_wb5.valid && !i_flush) begin
-                value_q[wb5_idx]    <= i_wb5.value;
-                complete_q[wb5_idx] <= 1'b1;
             end
         end
     end

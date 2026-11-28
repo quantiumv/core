@@ -97,7 +97,10 @@ module qv_rs #(
     // elaborating `array[i].field` on an array of structs.)
 
     // An operand's next state, and whether and with which value it can be taken this cycle: qv_pkg's qv_opnd_wake,
-    // qv_opnd_byp and qv_opnd_now (one copy for the station and the load/store queue).
+    // qv_opnd_byp and qv_opnd_now over the buses (one copy for issue, the station and the load/store queue).
+    localparam logic [QV_NB-1:0] BM = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
+    qv_buses_t bus;
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
 
     // ---------------- select ----------------
     qv_rs_kind_e kind    [0:DEPTH-1];
@@ -122,12 +125,12 @@ module qv_rs #(
             kind[i]  = x.kind;
             eop[i]   = x.op;
             killed[i] = i_kill_vec[x.tag];
-            ready[i] = v_q[i] && !killed[i] && (x.a.rdy || qv_opnd_byp(x.a, i_wb, i_wbp, i_wbl, i_wbf, BYPASS_EN, LSU_BYPASS))
-                              && (x.b.rdy || qv_opnd_byp(x.b, i_wb, i_wbp, i_wbl, i_wbf, BYPASS_EN, LSU_BYPASS))
-                              && (x.c.rdy || qv_opnd_byp(x.c, i_wb, i_wbp, i_wbl, i_wbf, BYPASS_EN, LSU_BYPASS));
-            va[i]    = qv_opnd_now(x.a, i_wb, i_wbp, i_wbl, i_wbf);
-            vb[i]    = qv_opnd_now(x.b, i_wb, i_wbp, i_wbl, i_wbf);
-            vc[i]    = qv_opnd_now(x.c, i_wb, i_wbp, i_wbl, i_wbf);
+            ready[i] = v_q[i] && !killed[i] && (x.a.rdy || qv_opnd_byp(x.a, bus, BM))
+                              && (x.b.rdy || qv_opnd_byp(x.b, bus, BM))
+                              && (x.c.rdy || qv_opnd_byp(x.c, bus, BM));
+            va[i]    = qv_opnd_now(x.a, bus, BM);
+            vb[i]    = qv_opnd_now(x.b, bus, BM);
+            vc[i]    = qv_opnd_now(x.c, bus, BM);
         end
         ab_f = 1'b0; ab_i = 0; div_f = 1'b0; div_i = 0; fds_f = 1'b0; fds_i = 0;
         for (int i = DEPTH - 1; i >= 0; i--) begin             // the last hit is the oldest
@@ -232,9 +235,9 @@ module qv_rs #(
         for (int i = 0; i < DEPTH; i++) begin
             if (v_q[i] && !issued[i] && !killed[i]) begin
                 x      = e_q[i];
-                x.a    = qv_opnd_wake(x.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
-                x.b    = qv_opnd_wake(x.b, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
-                x.c    = qv_opnd_wake(x.c, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
+                x.a    = qv_opnd_wake(x.a, bus);
+                x.b    = qv_opnd_wake(x.b, bus);
+                x.c    = qv_opnd_wake(x.c, bus);
                 n_e[j] = x;
                 n_v[j] = 1'b1;
                 j++;
@@ -242,9 +245,9 @@ module qv_rs #(
         end
         if (i_push && j < DEPTH) begin                          // the dispatch-cycle capture: this cycle's buses too
             x      = i_push_e;
-            x.a    = qv_opnd_wake(x.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
-            x.b    = qv_opnd_wake(x.b, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
-            x.c    = qv_opnd_wake(x.c, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
+            x.a    = qv_opnd_wake(x.a, bus);
+            x.b    = qv_opnd_wake(x.b, bus);
+            x.c    = qv_opnd_wake(x.c, bus);
             n_e[j] = x;
             n_v[j] = 1'b1;
         end
@@ -252,9 +255,9 @@ module qv_rs #(
         if (i_push2) begin
             k   = j + (i_push ? 1 : 0);
             y   = i_push2_e;
-            y.a = qv_opnd_wake(y.a, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
-            y.b = qv_opnd_wake(y.b, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
-            y.c = qv_opnd_wake(y.c, i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
+            y.a = qv_opnd_wake(y.a, bus);
+            y.b = qv_opnd_wake(y.b, bus);
+            y.c = qv_opnd_wake(y.c, bus);
             if (k < DEPTH) begin
                 n_e[k] = y;
                 n_v[k] = 1'b1;

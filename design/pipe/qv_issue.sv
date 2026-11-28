@@ -274,6 +274,18 @@ module qv_issue #(
     assign o_frs3_sel    = fp_s1 ? i_uop1.rs3 : i_uop.rs3;
 
     // ---------------- operand resolution ----------------
+    // (W3r) the buses a source can be taken off this cycle (qv_pkg; an FP third source's producer is never an ALU op)
+    localparam logic [QV_NB-1:0] BM   = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
+    localparam logic [QV_NB-1:0] BM_F = BM & ~QV_BM_ALU;
+    qv_buses_t bus;
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbd, i_wbf, i_wbc);
+    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);
+    wire [QV_NB-1:0] byp2 = qv_bus_hit(bus, p2_tag, BM);
+    wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F);
+    wire [QV_NB-1:0] byq1 = qv_bus_hit(bus, q1_tag, BM);
+    wire [QV_NB-1:0] byq2 = qv_bus_hit(bus, q2_tag, BM);
+    wire [QV_NB-1:0] byq3 = qv_bus_hit(bus, q3_tag, BM_F);
+
     logic        a_ready, b_ready, c_ready;
     logic [63:0] opa, opb, opc;
 
@@ -283,10 +295,7 @@ module qv_issue #(
         if (i_uop.rs1_used) begin
             if (!p1_busy)                                          opa = r1_data;
             else if (p1_late)                                      a_ready = 1'b0;
-            else if (BYPASS_EN && i_wb.valid && i_wb.tag == p1_tag) opa = i_wb.value;
-            else if (BYPASS_EN && i_wbp.valid && i_wbp.tag == p1_tag) opa = i_wbp.value;
-            else if (BYPASS_EN && i_wbf.valid && i_wbf.tag == p1_tag) opa = i_wbf.value;
-            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p1_tag) opa = i_wbl.value;
+            else if (byp1 != '0)                                   opa = qv_bus_val(bus, byp1);
             else if (i_lookup1_complete)                           opa = i_lookup1_value;
             else                                                   a_ready = 1'b0;
         end
@@ -296,10 +305,7 @@ module qv_issue #(
         if (i_uop.rs2_used) begin
             if (!p2_busy)                                          opb = r2_data;
             else if (p2_late)                                      b_ready = 1'b0;
-            else if (BYPASS_EN && i_wb.valid && i_wb.tag == p2_tag) opb = i_wb.value;
-            else if (BYPASS_EN && i_wbp.valid && i_wbp.tag == p2_tag) opb = i_wbp.value;
-            else if (BYPASS_EN && i_wbf.valid && i_wbf.tag == p2_tag) opb = i_wbf.value;
-            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p2_tag) opb = i_wbl.value;
+            else if (byp2 != '0)                                   opb = qv_bus_val(bus, byp2);
             else if (i_lookup2_complete)                           opb = i_lookup2_value;
             else                                                   b_ready = 1'b0;
         end
@@ -309,8 +315,7 @@ module qv_issue #(
         opc     = 64'b0;
         if (i_uop.rs3_used) begin
             if (!p3_busy)                                            opc = i_frs3_data;
-            else if (BYPASS_EN && i_wbf.valid && i_wbf.tag == p3_tag) opc = i_wbf.value;
-            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == p3_tag) opc = i_wbl.value;
+            else if (byp3 != '0)                                     opc = qv_bus_val(bus, byp3);
             else if (i_lookup3_complete)                             opc = i_lookup3_value;
             else                                                     c_ready = 1'b0;
         end
@@ -326,10 +331,7 @@ module qv_issue #(
             if (q1_hit)                                             a1_ready = 1'b0;
             else if (!q1_busy)                                      opa1 = s1_r1;
             else if (q1_late)                                       a1_ready = 1'b0;
-            else if (BYPASS_EN && i_wb.valid && i_wb.tag == q1_tag)   opa1 = i_wb.value;
-            else if (BYPASS_EN && i_wbp.valid && i_wbp.tag == q1_tag) opa1 = i_wbp.value;
-            else if (BYPASS_EN && i_wbf.valid && i_wbf.tag == q1_tag) opa1 = i_wbf.value;
-            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == q1_tag) opa1 = i_wbl.value;
+            else if (byq1 != '0)                                    opa1 = qv_bus_val(bus, byq1);
             else if (i_lookup4_complete)                            opa1 = i_lookup4_value;
             else                                                    a1_ready = 1'b0;
         end
@@ -339,10 +341,7 @@ module qv_issue #(
             if (q2_hit)                                             b1_ready = 1'b0;
             else if (!q2_busy)                                      opb1 = s1_r2;
             else if (q2_late)                                       b1_ready = 1'b0;
-            else if (BYPASS_EN && i_wb.valid && i_wb.tag == q2_tag)   opb1 = i_wb.value;
-            else if (BYPASS_EN && i_wbp.valid && i_wbp.tag == q2_tag) opb1 = i_wbp.value;
-            else if (BYPASS_EN && i_wbf.valid && i_wbf.tag == q2_tag) opb1 = i_wbf.value;
-            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == q2_tag) opb1 = i_wbl.value;
+            else if (byq2 != '0)                                    opb1 = qv_bus_val(bus, byq2);
             else if (i_lookup5_complete)                            opb1 = i_lookup5_value;
             else                                                    b1_ready = 1'b0;
         end
@@ -351,8 +350,7 @@ module qv_issue #(
         if (i_uop1.rs3_used) begin
             if (q3_hit)                                               c1_ready = 1'b0;
             else if (!q3_busy)                                        opc1 = i_frs3_data;
-            else if (BYPASS_EN && i_wbf.valid && i_wbf.tag == q3_tag) opc1 = i_wbf.value;
-            else if (LSU_BYPASS && BYPASS_EN && i_wbl.valid && i_wbl.tag == q3_tag) opc1 = i_wbl.value;
+            else if (byq3 != '0)                                      opc1 = qv_bus_val(bus, byq3);
             else if (i_lookup3_complete)                              opc1 = i_lookup3_value;
             else                                                      c1_ready = 1'b0;
         end

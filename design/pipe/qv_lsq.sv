@@ -152,16 +152,19 @@ module qv_lsq #(
     wire push = i_req.valid && !i_flush;
 
     // ---------------- (OPW) waiting operands ----------------
-    // qv_pkg's qv_opnd_wake/_byp/_now are the rules, as in the reservation station; the LSU's writeback (i_eng_wb)
-    // is their wbl bus
+    // qv_pkg's qv_opnd_wake/_byp/_now over the buses are the rules, as in the reservation station; the LSU's
+    // writeback (i_eng_wb) is the LSU bus
+    localparam logic [QV_NB-1:0] BM = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
+    qv_buses_t bus;
+    assign bus = qv_mkbus(i_wb, i_wbp, i_eng_wb, i_wbd, i_wbf, i_wbc);
     rs_opnd_t opa_q [DEPTH];
     rs_opnd_t opb_q [DEPTH];
 
     rs_opnd_t sa, sb;                                   // the oldest queued op's operands
     assign sa = opa_q[send_i];
     assign sb = opb_q[send_i];
-    wire s_ok  = !OPW || ((sa.rdy || qv_opnd_byp(sa, i_wb, i_wbp, i_eng_wb, i_wbf, BYPASS_EN, LSU_BYPASS))
-                       && (sb.rdy || qv_opnd_byp(sb, i_wb, i_wbp, i_eng_wb, i_wbf, BYPASS_EN, LSU_BYPASS)));
+    wire s_ok  = !OPW || ((sa.rdy || qv_opnd_byp(sa, bus, BM))
+                       && (sb.rdy || qv_opnd_byp(sb, bus, BM)));
     wire in_ok = !OPW || (i_opa.rdy && i_opb.rdy);      // issue's request has its operands
 
     // the oldest queued op, or, with none, issue's own request
@@ -170,8 +173,8 @@ module qv_lsq #(
     always_comb begin
         o_eng_req       = has_q ? send_e : i_req;
         if (OPW && has_q) begin
-            o_eng_req.a = qv_opnd_now(sa, i_wb, i_wbp, i_eng_wb, i_wbf);
-            o_eng_req.b = qv_opnd_now(sb, i_wb, i_wbp, i_eng_wb, i_wbf);
+            o_eng_req.a = qv_opnd_now(sa, bus, BM);
+            o_eng_req.b = qv_opnd_now(sb, bus, BM);
         end
         o_eng_req.valid = has_q ? s_ok : (i_req.valid && in_ok);
         if (i_kill_vec[o_eng_req.tag]) o_eng_req.valid = 1'b0;     // (O3) a killed op goes no further
@@ -257,13 +260,13 @@ module qv_lsq #(
             end
             if (OPW)
                 for (int i = 0; i < DEPTH; i++) begin
-                    opa_q[i] <= qv_opnd_wake(opa_q[i], i_wb, i_wbp, i_eng_wb, i_wbd, i_wbf, i_wbc);
-                    opb_q[i] <= qv_opnd_wake(opb_q[i], i_wb, i_wbp, i_eng_wb, i_wbd, i_wbf, i_wbc);
+                    opa_q[i] <= qv_opnd_wake(opa_q[i], bus);
+                    opb_q[i] <= qv_opnd_wake(opb_q[i], bus);
                 end
             if (push) begin
                 if (OPW) begin                               // the dispatch-cycle capture: this cycle's buses too
-                    opa_q[tail_i] <= qv_opnd_wake(i_opa, i_wb, i_wbp, i_eng_wb, i_wbd, i_wbf, i_wbc);
-                    opb_q[tail_i] <= qv_opnd_wake(i_opb, i_wb, i_wbp, i_eng_wb, i_wbd, i_wbf, i_wbc);
+                    opa_q[tail_i] <= qv_opnd_wake(i_opa, bus);
+                    opb_q[tail_i] <= qv_opnd_wake(i_opb, bus);
                 end
                 xl_q[tail_i]      <= 1'b0;
                 req_q[tail_i]     <= i_req;

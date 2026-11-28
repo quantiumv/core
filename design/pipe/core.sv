@@ -1725,9 +1725,15 @@ module core
                            btb_upd_pc, gs_tsnap.gh[GSHARE_H-1:0], g_gs.gs_hc);
         end
     endgenerate
-    // O4: the width knobs whose paths exist so far
-    initial if (COMMIT_W < 1 || COMMIT_W > 2 || DISPATCH_W < 1 || DISPATCH_W > 2 || ALU_PORTS < 1 || ALU_PORTS > 2)
-        $fatal(1, "core: COMMIT_W, DISPATCH_W and ALU_PORTS must be 1 or 2");
+    // O4: the width knobs whose paths exist so far (W3r: checked at elaboration, so it holds under synthesis too)
+    if (COMMIT_W < 1 || COMMIT_W > 2 || DISPATCH_W < 1 || DISPATCH_W > 2 || ALU_PORTS < 1 || ALU_PORTS > 2)
+    begin : g_width_range
+        $error("core: COMMIT_W, DISPATCH_W and ALU_PORTS must be 1 or 2");
+    end
+    // W3r: qv_pkg's bus functions are written out for its six buses
+    if (QV_NB != 6) begin : g_bus_layout
+        $error("core: qv_pkg has %0d buses, and qv_mkbus, qv_bus_hit and qv_bus_val are written out for 6", QV_NB);
+    end
     // O7: tags are sized by the package, so the ROB may be no larger than its depth (QV_ROB_MAX)
     initial if (ROB_DEPTH < 2 || ROB_DEPTH > qv_pkg::QV_ROB_DEPTH || (ROB_DEPTH & (ROB_DEPTH - 1)) != 0)
         $fatal(1, "core: ROB_DEPTH %0d must be a power of 2 from 2 to qv_pkg::QV_ROB_DEPTH (%0d, set by QV_ROB_MAX)",
@@ -1896,6 +1902,19 @@ module core
     wire [RIW:0] rob_h = rob0.head_q;
     wire [RIW:0] rob_t = rob0.tail_q;
     wire [RIW:0] rob_ta = rob0.tail_q + (RIW + 1)'(alloc_valid) + (RIW + 1)'(alloc2_valid);
+    // (W3r) no two buses carry one tag in a cycle (qv_pkg's wakeup rules take the lowest-numbered bus that does)
+    function automatic logic bus_unique(input qv_buses_t b);
+        logic     u;
+        qv_wbus_t x, y;
+        u = 1'b1;
+        for (int i = 0; i < QV_NB; i++)
+            for (int j = i + 1; j < QV_NB; j++) begin
+                x = b[i];
+                y = b[j];
+                if (x.valid && y.valid && x.tag == y.tag) u = 1'b0;
+            end
+        return u;
+    endfunction
     `QV_EACH_CYCLE if (!rst) begin
         assert (!(alu_req.valid && bru_req.valid));
         if (alu_req.valid) assert (rob_holds(alu_req.tag, rob_h, rob_ta));
@@ -1913,6 +1932,7 @@ module core
         if (fpu_wb.valid) assert (rob_holds(fpu_wb.tag, rob_h, rob_t) && !rob0.complete_q[fpu_wb.tag[RIW-1:0]]);
         if (wbp_bus.valid) assert (rob_holds(wbp_bus.tag, rob_h, rob_t) && !rob0.complete_q[wbp_bus.tag[RIW-1:0]]
                                    && !(wb_bus.valid && wb_bus.tag == wbp_bus.tag));
+        assert (bus_unique(qv_mkbus(wb_bus, wbp_bus, lsu_wb, div_wb, fpu_wb, c_bus)));
         // (O3) recovery at execute. In the kill cycle nothing carries a killed tag (no unit request, no offer to the
         // LSU, no writeback: a killed tag is about to be given to a new uop), nothing is dispatched, and the branch is
         // a live, complete, recovered mispredict whose resolved target fetch restarts at
