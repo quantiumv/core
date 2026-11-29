@@ -26,12 +26,16 @@
  *   - instructions go out when the IQ has room for two, or one with ONE_OK;
  *   - with ONE_COND (qv_gshare, O8a) at most one conditional branch goes out a cycle, so one global history serves
  *     every lookup of the cycle and shifts once.
+ * (W3f) With THREE a third slot follows the second as the second follows the first, when the IQ has room for three.
+ * Three instructions can use up the entry behind the head without confirming its BTB hint (32-bit ones at halfwords
+ * 2, 4 and 6), which two never do: fetch is then sent back to that entry's successor, base + 16.
  * The branch history table is looked up for the head's four halfwords (o_bht_base), the next entry's
  * (o_bht_base1) and a pending instruction (o_bht_ppc).
  */
 module qv_align2 #(
     parameter bit ONE_OK   = 1'b0,
-    parameter bit ONE_COND = 1'b0       // (O8a) at most one conditional branch a cycle (one global history)
+    parameter bit ONE_COND = 1'b0,      // (O8a) at most one conditional branch a cycle (one global history)
+    parameter bit THREE    = 1'b0       // (W3f) a third instruction a cycle
 ) (
     input  logic              clk,
     input  logic              rst,
@@ -82,6 +86,8 @@ module qv_align2 #(
     output logic [63:0]       o_ras_addr0,
     output logic [1:0]        o_ras_op1,
     output logic [63:0]       o_ras_addr1,
+    output logic [1:0]        o_ras_op2,          // (W3f) the third slot's
+    output logic [63:0]       o_ras_addr2,
 
     output logic              o_push0_valid,
     output qv_pkg::fe_instr_t o_push0_data,
@@ -89,6 +95,9 @@ module qv_align2 #(
     output qv_pkg::fe_instr_t o_push1_data,
     input  logic              i_push_ready,
     input  logic              i_push_ready1 = 1'b0,
+    output logic              o_push2_valid,      // (W3f) a third, only with the first two and room for three
+    output qv_pkg::fe_instr_t o_push2_data,
+    input  logic              i_push_ready3 = 1'b0,
 
     output logic              o_redirect_valid,
     output logic [63:0]       o_redirect_pc
@@ -265,18 +274,28 @@ module qv_align2 #(
     logic        stash;
     logic [15:0] stash_hw;
     logic        conf0, conf1, conf0_1, conf1_1;   // a slot's hint holds (and the hint is the next entry's)
+    logic        conf2, conf2_1;                   // (W3f)
     logic        hint_redir;
     logic        bk0, bt0;
-    logic        ras_ok1;
-    logic [63:0] ras_tgt1;
+    logic        ras_ok1, ras_ok2;
+    logic [63:0] ras_tgt1, ras_tgt2;
     logic        hint_here;
-    slot_t       s0, s1;
+    slot_t       s0, s1, s2;
 
     always_comb begin
         o_push0_valid = 1'b0;
         o_push1_valid = 1'b0;
         o_push0_data  = '0;
         o_push1_data  = '0;
+        o_push2_valid = 1'b0;
+        o_push2_data  = '0;
+        conf2         = 1'b0;
+        conf2_1       = 1'b0;
+        o_ras_op2     = 2'b00;
+        o_ras_addr2   = '0;
+        ras_ok2       = i_ras_has1;
+        ras_tgt2      = i_ras_top;
+        s2            = '0;
         o_redirect_valid = 1'b0;
         o_redirect_pc    = '0;
         stash         = 1'b0;
@@ -374,14 +393,53 @@ module qv_align2 #(
                 o_ras_op1   = ras_op_of(o_push1_data.raw);
                 o_ras_addr1 = o_push1_data.pc + (o_push1_data.rvc ? 64'd2 : 64'd4);
             end
+            // (W3f) slot 2: one more after slot 1, likewise (a call in either older slot is the return's target)
+            ras_ok2  = (o_ras_op1 == 2'b01) ? 1'b1 : ras_ok1;
+            ras_tgt2 = (o_ras_op1 == 2'b01) ? o_ras_addr1 : ras_tgt1;
+            if (THREE && o_push1_valid && !o_redirect_valid && cur < wend && i_push_ready3) begin
+                s2 = slot_at(cur[2:0], wend, i_buf_data, i_buf1_data, base, i_buf_xl, i_buf_pg, i_buf1_xl, i_buf1_pg,
+                             i_buf_hint, i_buf_hoff, i_buf_hx, i_buf_htgt, i_buf1_hint, i_buf1_hoff, i_buf1_hx,
+                             i_buf1_htgt, i_bht_known, i_bht_taken, i_bht_known1, i_bht_taken1, ras_ok2, ras_tgt2);
+                if (ONE_COND && s2.emit && qv_is_cond(s2.ins.raw)
+                        && (qv_is_cond(o_push0_data.raw) || qv_is_cond(o_push1_data.raw))) begin
+                    s2      = '0;          // one conditional a cycle, as for slot 1
+                    s2.next = cur;
+                end
+                o_push2_valid = s2.emit;
+                o_push2_data  = s2.ins;
+                conf2         = s2.conf && !s2.in1;
+                conf2_1       = s2.conf && s2.in1;
+                if (s2.stash) begin
+                    stash    = 1'b1;
+                    stash_hw = hw8(i_buf_data, i_buf1_data, cur[2:0]);
+                end
+                cur = s2.next;
+                if (o_push2_valid && o_push2_data.pred_taken) begin
+                    if (conf2 || conf2_1) begin
+                        cur = conf2_1 ? 4'd8 : 4'd4;
+                    end else begin
+                        o_redirect_valid = 1'b1;
+                        o_redirect_pc    = o_push2_data.pred_tgt;
+                    end
+                end
+            end
+            if (o_push2_valid) begin
+                o_ras_op2   = ras_op_of(o_push2_data.raw);
+                o_ras_addr2 = o_push2_data.pc + (o_push2_data.rvc ? 64'd2 : 64'd4);
+            end
             // a hint no instruction confirmed, with its entry used up: fetch followed it for nothing, back to the
-            // entry's successor (the window is the head alone when the head has a hint). The next entry's hint needs
-            // nothing here: two instructions that start at halfword 3 or before end by halfword 7, so both entries
-            // are used up in one cycle only by a confirmed hint in the second (align2_props proves it); an
-            // unconfirmed one is dealt with once its entry is the head.
-            if (!o_redirect_valid && !conf0 && !conf1 && i_buf_hint && cur == 4'd4) begin
+            // entry's successor (the window is the head alone when the head has a hint). Two instructions that start
+            // at halfword 3 or before end by halfword 7, so with two slots both entries are used up in one cycle only
+            // by a confirmed hint in the second (align2_props proves it), and an unconfirmed one there is dealt with
+            // once its entry is the head. (W3f) Three can use up both: the second entry's hint is then caught here.
+            if (!o_redirect_valid && !conf0 && !conf1 && !conf2 && i_buf_hint && cur == 4'd4) begin
                 o_redirect_valid = 1'b1;
                 o_redirect_pc    = base + 64'd8;
+                hint_redir       = 1'b1;
+            end
+            if (THREE && !o_redirect_valid && !conf0_1 && !conf1_1 && !conf2_1 && nseq && i_buf1_hint && cur == 4'd8) begin
+                o_redirect_valid = 1'b1;
+                o_redirect_pc    = base + 64'd16;
                 hint_redir       = 1'b1;
             end
         end

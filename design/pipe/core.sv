@@ -649,17 +649,16 @@ module core
 
     // ---------------- the return-address stack ----------------
     logic        ras_has1, ras_push, ras_pop;
-    logic [1:0]  ras_op0, ras_op1;
-    logic [63:0] ras_addr0, ras_addr1, ras_top, ras_c_addr;
+    logic [1:0]  ras_op0, ras_op1, ras_op2;
+    logic [63:0] ras_addr0, ras_addr1, ras_addr2, ras_top, ras_c_addr;
     ras_snap_t   ras_snap0, ras_snap1, kill_snap;   // (O3) the stack after the aligner's ops; the branch's at a kill
-    /* verilator lint_off UNUSEDSIGNAL */
-    ras_snap_t   ras_snap2;                         // (W3f) ... after a third op (wired in W3f-2)
-    /* verilator lint_on UNUSEDSIGNAL */
+    ras_snap_t   ras_snap2;                         // (W3f) ... after its third slot's
     generate
         if (RAS_DEPTH > 0) begin : g_ras
             qv_ras #(.DEPTH(RAS_DEPTH), .REPAIR(RAS_REPAIR)) ras0 (
                 .clk(clk), .rst(rst),
                 .i_sp_op0(ras_op0), .i_sp_addr0(ras_addr0), .i_sp_op1(ras_op1), .i_sp_addr1(ras_addr1),
+                .i_sp_op2(ras_op2), .i_sp_addr2(ras_addr2),
                 .i_cm_push(ras_push), .i_cm_addr(ras_c_addr), .i_cm_pop(ras_pop), .i_flush(flush),
                 .o_top(ras_top), .o_has1(ras_has1),
                 .o_snap0(ras_snap0), .o_snap1(ras_snap1), .o_snap2(ras_snap2), .i_restore(xr_kill),
@@ -714,8 +713,10 @@ module core
 
     logic         p0_valid, p1_valid, iq_push_ready, iq_push_ready1;
     fe_instr_t    p0_data, p1_data;
-    logic         a0_valid, a1_valid;
-    fe_instr_t    a0_data, a1_data;
+    logic         a0_valid, a1_valid, a2_valid;
+    fe_instr_t    a0_data, a1_data, a2_data;
+    logic         p2_valid;                    // (W3f) the aligner's third slot, the IQ's third push
+    fe_instr_t    p2_data;
     fe_instr_t    inj_data;
     logic         iq_valid, iq_pop;
     logic [FE_W-1:0] iq_bits;
@@ -727,8 +728,8 @@ module core
     logic [FE_W-1:0]         iq2_bits;
     /* verilator lint_off UNUSEDSIGNAL */
     fe_instr_t               iq_head2;               // (read only with DISPATCH_W 3)
-    logic                    iq_push_ready3;
     /* verilator lint_on UNUSEDSIGNAL */
+    logic                    iq_push_ready3;
     assign iq_head2 = iq2_bits;
     logic [FE_W-1:0] iq1_bits;
     /* verilator lint_off UNUSEDSIGNAL */
@@ -738,7 +739,7 @@ module core
 
     generate
         if (ALIGN_WIN) begin : g_win
-            qv_align2 #(.ONE_OK(FETCH_STREAM), .ONE_COND(GS_ON)) align0 (
+            qv_align2 #(.ONE_OK(FETCH_STREAM), .ONE_COND(GS_ON), .THREE(DISPATCH_W > 2)) align0 (
                 .clk(clk), .rst(rst), .i_flush(fe_flush),
                 .i_buf_valid(fb_valid), .i_buf_pc(fb_pc), .i_buf_data(fb_data), .i_buf_err(fb_err),
                 .i_buf_cause(fb_cause), .i_buf_xl(fb_xl), .i_buf_pg(fb_pg),
@@ -752,9 +753,11 @@ module core
                 .i_bht_taken1(dir_taken1), .i_bht_pknown(dir_pknown), .i_bht_ptaken(dir_ptaken),
                 .i_ras_top(ras_top), .i_ras_has1(ras_has1),
                 .o_ras_op0(ras_op0), .o_ras_addr0(ras_addr0), .o_ras_op1(ras_op1), .o_ras_addr1(ras_addr1),
+                .o_ras_op2(ras_op2), .o_ras_addr2(ras_addr2),
                 .o_push0_valid(a0_valid), .o_push0_data(a0_data),
                 .o_push1_valid(a1_valid), .o_push1_data(a1_data),
                 .i_push_ready(iq_push_ready), .i_push_ready1(iq_push_ready1),
+                .o_push2_valid(a2_valid), .o_push2_data(a2_data), .i_push_ready3(iq_push_ready3),
                 .o_redirect_valid(fe_redirect_valid), .o_redirect_pc(fe_redirect_pc)
             );
         end else begin : g_align
@@ -775,6 +778,13 @@ module core
             );
             assign fb_pop2   = 1'b0;
             assign bht_base1 = 64'b0;
+            assign a2_valid  = 1'b0;
+            assign a2_data   = '0;
+            assign ras_op2   = 2'b00;
+            assign ras_addr2 = 64'b0;
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire   al3_unused = iq_push_ready3;
+            /* verilator lint_on UNUSEDSIGNAL */
         end
     endgenerate
 
@@ -796,9 +806,11 @@ module core
     /* verilator lint_on UNUSEDSIGNAL */
     wire         gs_cond0 = GS_ON && a0_valid && qv_is_cond(a0_data.raw);
     wire         gs_cond1 = GS_ON && a1_valid && qv_is_cond(a1_data.raw);
+    wire         gs_cond2 = GS_ON && a2_valid && qv_is_cond(a2_data.raw);   // (W3f)
     wire         gs_pred0 = gs_dir(a0_data);
     wire         gs_pred1 = gs_dir(a1_data);
-    logic [11:0] gs_hist0, gs_hist1;           // the history before slot 0's instruction, before slot 1's
+    wire         gs_pred2 = gs_dir(a2_data);
+    logic [11:0] gs_hist0, gs_hist1, gs_hist2; // the history before slot 0's instruction, before slot 1's, slot 2's
     generate
         if (GS_ON) begin : g_gs
             logic [3:0]          gs_known, gs_taken, gs_known1, gs_taken1;
@@ -809,16 +821,19 @@ module core
                 .i_base_pc(bht_base), .i_base1_pc(bht_base1), .i_pend_pc(bht_ppc),
                 .o_known(gs_known), .o_taken(gs_taken), .o_known1(gs_known1), .o_taken1(gs_taken1),
                 .o_pend_known(gs_pknown), .o_pend_taken(gs_ptaken), .o_hist(gs_h),
-                .i_cond(gs_cond0 || gs_cond1), .i_pred(gs_cond0 ? gs_pred0 : gs_pred1),
+                .i_cond(gs_cond0 || gs_cond1 || gs_cond2),
+                .i_pred(gs_cond0 ? gs_pred0 : gs_cond1 ? gs_pred1 : gs_pred2),
                 .i_flush(flush), .i_restore(xr_kill), .i_restore_h(kill_snap.gh[GSHARE_H-1:0]),
                 .i_restore_cond(kill_snap.gc), .i_restore_pred(kill_snap.gp),
                 .i_upd_valid(bht_upd_valid), .i_upd_pc(btb_upd_pc), .i_upd_taken(bht_upd_taken), .o_hist_c(gs_hc)
             );
             /* verilator lint_off UNUSEDSIGNAL */
             wire [GSHARE_H:0] gs_sh0 = {gs_h, gs_pred0};               // (its top bit shifts out)
+            wire [GSHARE_H:0] gs_sh1 = {gs_h, gs_pred1};
             /* verilator lint_on UNUSEDSIGNAL */
             assign gs_hist0   = 12'(gs_h);
             assign gs_hist1   = gs_cond0 ? 12'(gs_sh0[GSHARE_H-1:0]) : 12'(gs_h);
+            assign gs_hist2   = gs_cond0 ? 12'(gs_sh0[GSHARE_H-1:0]) : gs_cond1 ? 12'(gs_sh1[GSHARE_H-1:0]) : 12'(gs_h);
             assign dir_known  = gs_known | bht_known;
             assign dir_taken  = (gs_known & gs_taken) | (~gs_known & bht_taken);
             assign dir_known1 = gs_known1 | bht_known1;
@@ -828,6 +843,7 @@ module core
         end else begin : g_nogs
             assign gs_hist0   = '0;
             assign gs_hist1   = '0;
+            assign gs_hist2   = '0;
             assign dir_known  = bht_known;
             assign dir_taken  = bht_taken;
             assign dir_known1 = bht_known1;
@@ -841,7 +857,7 @@ module core
 `endif
 
     // (O3) each instruction the aligner emits carries the return-address stack as it left it, (O8a) and the history
-    fe_instr_t    a0_snapd, a1_snapd;
+    fe_instr_t    a0_snapd, a1_snapd, a2_snapd;
     always_comb begin
         a0_snapd             = a0_data;
         a0_snapd.ras_snap    = ras_snap0;
@@ -853,16 +869,24 @@ module core
         a1_snapd.ras_snap.gh = gs_hist1;
         a1_snapd.ras_snap.gc = gs_cond1;
         a1_snapd.ras_snap.gp = gs_cond1 && gs_pred1;
+        a2_snapd             = a2_data;
+        a2_snapd.ras_snap    = ras_snap2;
+        a2_snapd.ras_snap.gh = gs_hist2;
+        a2_snapd.ras_snap.gc = gs_cond2;
+        a2_snapd.ras_snap.gp = gs_cond2 && gs_pred2;
     end
     assign p0_valid = dbg_in_debug ? inj_valid : a0_valid;
     assign p0_data  = dbg_in_debug ? inj_data  : a0_snapd;
     assign p1_valid = dbg_in_debug ? 1'b0      : a1_valid;
     assign p1_data  = a1_snapd;
+    assign p2_valid = dbg_in_debug ? 1'b0      : a2_valid;
+    assign p2_data  = a2_snapd;
 
     qv_fifo #(.WIDTH(FE_W), .DEPTH(IQ_DEPTH)) iq0 (
         .clk(clk), .rst(rst), .i_flush(fe_flush),
         .i_push0_valid(p0_valid), .i_push0_data(p0_data),
         .i_push1_valid(p1_valid), .i_push1_data(p1_data),
+        .i_push2_valid(p2_valid), .i_push2_data(p2_data),
         .o_push_ready(iq_push_ready), .o_push_ready1(iq_push_ready1),
         .o_head_valid(iq_valid), .o_head_data(iq_bits),
         .i_pop(iq_pop),
