@@ -1214,6 +1214,81 @@ for commit come just before W3f and W3e.
   `pc_fwd_ch1` and `unique` (both channels) reached their last step (15, and 22) and stopped there at the sweep's 4 h
   cap, with every earlier step passing: bounded one step short, not proven.
 
+### W3c: the second memory engine (measured)
+
+With `QV_PIPE_MEM_ENGINES=2` the core has two `qv_lsu` engines behind `qv_lsq2`, and issue may dispatch two memory ops
+in one group. The knob is off until the flip (W3h); 2 needs the load/store queue (`LSQ_DEPTH >= 2`).
+
+- **The queue.** `qv_lsq2` takes ops in program order over two slots: engine 0 takes the oldest when it can, engine 1
+  the oldest engine 0 cannot take, else the next. Each entry has a done bit, and each engine a copy path, its own
+  `early` and an age-filtered match: an engine sees only stores older than its own op. Without the age filter, an
+  older load waits for ever on a younger store the other engine posted early.
+- **Ordering across the engines.** A load goes early only if the other engine's older op is plain RAM on another
+  dword. An atomic, an SC, an AMO or a write that bypasses the buffer is a barrier to the other engine until it
+  completes. MMIO stays at the head.
+- **One port, one translator.** An engine starts a bus access only while the other is not in one. The translation
+  grant goes to the walking request first, then the older engine's lookup, then the younger's, then the queue's
+  pre-translation. The D$ and the store buffer each have a second lookup for engine 1; refills stay one at a time.
+- **Issue.** A group may hold two memory ops when the queue has room for two (R2 is lifted only at two engines).
+- With the knob off, all ten CSVs are byte-identical to the committed ones. The `_w3.csv` pair gains three columns,
+  zero with one engine: `mem_pairs` (groups dispatching two memory ops), `e1_ops` (ops engine 1 took) and `e_both`
+  (cycles both engines held an op).
+
+Knob on, over W3a and W3b on (the order the track takes them; SoC unless named; the model is `ilp.py --fit w0 --set w3`,
+row `W3c built` over `W3b built`):
+
+| kernel | M SoC | S SoC | model, M / S | M flat SRAM | S flat SRAM | M `mem_pairs` / `e1_ops` / `e_both` |
+|---|---|---|---|---|---|---|
+| memcpy | 475 -> 458 (-3.6 %) | +0.0 % | -3.4 / -3.4 | +0.0 % | +0.0 % | 0 / 33 / 33 |
+| crc32 | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 0 / 0 / 0 |
+| qsort | 4792 -> 4762 (-0.6 %) | 4921 -> 4888 (-0.7 %) | -0.8 / -0.9 | -0.4 % | -0.1 % | 130 / 170 / 276 |
+| matmul | 2657 -> 2650 (-0.3 %) | 2667 -> 2660 (-0.3 %) | -0.3 / -0.4 | +0.0 % | +0.0 % | 450 / 463 / 548 |
+| sieve | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 0 / 1 / 3 |
+| listchase | 1747 -> 1704 (-2.5 %) | +0.0 % | -1.3 / -3.0 | +0.0 % | +0.0 % | 0 / 56 / 283 |
+| mixedint | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 0 / 0 / 0 |
+| trap | 7834 -> 7831 (-0.0 %) | 8442 -> 8439 (-0.0 %) | -0.1 / -0.1 | -0.0 % | -0.0 % | 1200 / 1199 / 1218 |
+| fmatmul | 2420 -> 2354 (-2.7 %) | 2468 -> 2450 (-0.7 %) | -2.6 / -2.9 | 2553 -> 2554 (+0.0 %) | +0.0 % | 1 / 255 / 477 |
+| fpmix | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 0 / 2 / 9 |
+| geomean | -0.98 % | -0.17 % | -0.86 / -1.08 | -0.04 % | -0.02 % | |
+
+- **D8 holds.** W3.0 priced the step at -1.0. The build gives -0.98 (M) and -0.17 (S); the model of what was built
+  says -0.86 / -1.08.
+- **M is the model, kernel by kernel**: memcpy, qsort, matmul and fmatmul are within 0.2 points of it, and listchase
+  gains more (-2.5 against -1.3).
+- **S misses on memcpy, listchase and fmatmul.** Engine 1 is busy there (listchase S: `e1_ops` 513, `e_both` 1258),
+  but nothing is faster. W.0 found the model's S figures for memcpy and listchase high already (translation it does not
+  see); the second engine's lookups share the one translator.
+- **trap pairs every memory op it has** (1200 groups with two) for 3 cycles: its stores drain one a cycle (W3a) and its
+  loads read what it just stored.
+- **One loss, of one cycle:** fmatmul M on the flat SRAM (+1, under the 0.3 % tolerance).
+- Without W3a and W3b (two engines on the defaults otherwise) the step is -0.67 % M and -0.20 % S: fmatmul -2.8,
+  listchase -2.5, qsort -1.1, matmul -0.3 in M.
+
+**The gate:**
+- Regress: 256 / 256 at two engines (six new `_m2` rows among them). At the defaults 255 / 256 in the gate:
+  `sv39_random` timed out under the gate's load and passes on its own (1163 s).
+- Lint clean at both.
+- RVFI diff: 150 / 150 at two engines (50 seeds in each of the three configurations), 50 / 50 at the defaults.
+- Lockstep, all passing:
+  - two engines, the main profile (`--pair --ooo --xr --win`, interrupts, debug): 300 programs in each of the four
+    configurations;
+  - two engines with `--mem-dense`: 200 x 4; the defaults: 100 x 4;
+  - W3a, W3b and W3c on in `soc` with the new `qvgen --mem2` (`--win16 --mem2 --mem-dense`): 100 each at delays 0 and
+    8.
+- Module proofs:
+  - `lsq2_props` (`qv_lsq2` with two model engines and a model ROB: program-order takes, the early and cross rules, the
+    age-filtered match, the retiring results): bmc at depth 12 and cover, and at the 4-entry queue bmc at depth 10 and
+    cover, all PASS;
+  - `dc_props` reads both D$ lookups;
+  - `run.sh`'s 12 `qv_lsq2` and 3 D$ mutants are all caught;
+  - `kill`, `rs` and `rs2` pass on the changed issue.
+- Mutants: `w3c_unit_lsq2` 29 / 29, `w3c_unit_issue` 12 / 12 (the memory pairs), the second D$ lookup and buffer match
+  7 / 7 (`o5a_unit_dc` re-anchored, 18 / 18), and the nine issue specs. All 1517 patterns match: the gate's own check
+  ran on a snapshot whose files had CRLF line ends, and so failed on the multi-line patterns.
+- riscv-formal `pipe-dc` at two engines (`QV_FORMAL_DEFS=QV_PIPE_MEM_ENGINES=2`): `causal`, `cover`, `pc_fwd` and
+  `pc_bwd` PASS; `unique` reached its last step (20) and stopped there at the sweep's 8 h cap, every earlier step
+  passing: bounded one step short, not proven.
+
 ## CPI stack
 
 `perf_stack.sv` (instantiated by `perf_tb.sv`, not part of the reference build) splits every cycle of a
