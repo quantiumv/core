@@ -52,6 +52,11 @@ module qv_rob_tb #(
     rob_entry_t              head1;
     logic [QV_ROB_TAG_W-1:0] head1_tag;
     rob_ctrl_t               head1_ctrl;
+    logic                    pop3 = 1'b0;            // W3e: the entry two behind the head, a third pop
+    logic                    head2_valid;
+    rob_entry_t              head2;
+    logic [QV_ROB_TAG_W-1:0] head2_tag;
+    rob_ctrl_t               head2_ctrl;
     logic                    kill = 1'b0, wb_recover = 1'b0;       // O3
     logic [QV_ROB_TAG_W-1:0] kill_tag = '0;
     logic [(1<<QV_ROB_TAG_W)-1:0] kill_vec;
@@ -69,6 +74,8 @@ module qv_rob_tb #(
         .o_head_ctrl(head_ctrl), .i_commit_pop(pop),
         .o_head1_valid(head1_valid), .o_head1_entry(head1), .o_head1_tag(head1_tag), .o_head1_ctrl(head1_ctrl),
         .i_commit_pop2(pop2),
+        .o_head2_valid(head2_valid), .o_head2_entry(head2), .o_head2_tag(head2_tag), .o_head2_ctrl(head2_ctrl),
+        .i_commit_pop3(pop3),
         .i_kill(kill), .i_kill_tag(kill_tag), .o_kill_vec(kill_vec), .i_wb_recover(wb_recover)
     );
 
@@ -381,6 +388,53 @@ module qv_rob_tb #(
         check("two pops and a flush: empty", {63'b0, empty}, 64'd1);
         check("two pops and a flush: the tail is past both", {60'b0, alloc_tag},
               64'((int'(tag_of[base]) + 2) % (2 * ROB_DEPTH)));
+
+        // ---- W3e: the entry two behind the head, and three pops in one cycle ----
+        if (ROB_DEPTH >= 4) begin
+            base = seq;
+            do_alloc(); do_alloc();
+            #1;
+            check("two entries: nothing two behind the head", {63'b0, head2_valid}, 64'd0);
+            do_complete(base); do_complete(base + 1);
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
+            check("a third pop with two entries pops two", {63'b0, empty}, 64'd1);
+            base = seq;
+            do_alloc(); do_alloc(); do_alloc();
+            #1;
+            check("three entries: one two behind the head", {63'b0, head2_valid}, 64'd1);
+            check("two behind the head: its tag", 64'(head2_tag), 64'(tag_of[base + 2]));
+            check("two behind the head: its pc", head2.pc, 64'h1000 + 64'(4 * (base + 2)));
+            check("two behind the head: its raw", {32'b0, head2.raw}, 64'h5000_0000 + 64'(base + 2));
+            check("two behind the head: its rd", {59'b0, head2.rd}, 64'((base + 2) % 31 + 1));
+            check("two behind the head: its ctrl", {59'b0, head2_ctrl.rvfi_rs1}, 64'((base + 2) % 7));
+            check("two behind the head: not complete yet", {63'b0, head2.complete}, 64'd0);
+            do_complete(base + 2);
+            #1;
+            check("two behind the head: complete", {63'b0, head2.complete}, 64'd1);
+            check("two behind the head: its value", head2.value, val_of(base + 2));
+            do_complete(base); do_complete(base + 1);
+            // a third pop without the second pops one
+            @(negedge clk); pop = 1'b1; pop3 = 1'b1; @(posedge clk); #1; pop = 1'b0; pop3 = 1'b0;
+            check("a third pop without the second: one leaves", 64'(head_tag), 64'(tag_of[base + 1]));
+            base = seq;
+            do_alloc();
+            do_complete(base);
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
+            check("three pops: empty", {63'b0, empty}, 64'd1);
+            check("three pops: the next tag is three past the old head", 64'(alloc_tag),
+                  64'((int'(tag_of[base - 2]) + 3) % (2 * ROB_DEPTH)));
+            // three pops and a flush in the same cycle: the tail follows the head past all three
+            base = seq;
+            do_alloc(); do_alloc(); do_alloc();
+            do_complete(base); do_complete(base + 1); do_complete(base + 2);
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; flush = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0; flush = 1'b0;
+            check("three pops and a flush: empty", {63'b0, empty}, 64'd1);
+            check("three pops and a flush: the tail is past all three", 64'(alloc_tag),
+                  64'((int'(tag_of[base]) + 3) % (2 * ROB_DEPTH)));
+        end
 
         // ---- O3: kill everything younger than a branch, at every position of the pointers ----
         for (int r = 0; r < 2 * ROB_DEPTH; r++) begin
