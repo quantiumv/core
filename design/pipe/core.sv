@@ -360,7 +360,7 @@ module core
     parameter int DC_LINES  = `QV_PIPE_DC_LINES,     // ... its lines (a power of 2)
     parameter int DC_WORDS  = `QV_PIPE_DC_WORDS,     // ... dwords a line (a power of 2)
     parameter int COMMIT_W   = `QV_PIPE_COMMIT_W,    // instructions retired a cycle (1 to 3): the RVFI channels
-    parameter int DISPATCH_W = `QV_PIPE_DISPATCH_W,  // instructions dispatched a cycle (1 or 2)
+    parameter int DISPATCH_W = `QV_PIPE_DISPATCH_W,  // instructions dispatched a cycle (1 to 3)
     parameter int ALU_PORTS  = `QV_PIPE_ALU_PORTS,   // ALU issue ports (1 or 2)
     parameter bit SB_YIELD_READY = `QV_PIPE_SB_YIELD_READY,   // the store buffer yields to any ready LSU access (P9d)
     parameter bit SB_PIPE   = `QV_PIPE_SB_PIPE,      // (W3a) the store buffer drains a beat a cycle
@@ -722,11 +722,14 @@ module core
     fe_instr_t    iq_head;
     assign iq_head = iq_bits;
     logic         iq1_valid, iq_pop2;          // O4c: the entry behind the IQ head, and a second pop
-    // W3f: the IQ's third push and view (wired through in W3f-3)
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic                    iq_push_ready3, iq2_valid;
+    // W3f: the IQ's third view and pop (decode, at three dispatches), and its room for three (the aligner, W3f-2)
+    logic                    iq2_valid, iq_pop3;
     logic [FE_W-1:0]         iq2_bits;
+    /* verilator lint_off UNUSEDSIGNAL */
+    fe_instr_t               iq_head2;               // (read only with DISPATCH_W 3)
+    logic                    iq_push_ready3;
     /* verilator lint_on UNUSEDSIGNAL */
+    assign iq_head2 = iq2_bits;
     logic [FE_W-1:0] iq1_bits;
     /* verilator lint_off UNUSEDSIGNAL */
     fe_instr_t    iq_head1;                    // (read only with DISPATCH_W 2)
@@ -864,7 +867,7 @@ module core
         .o_head_valid(iq_valid), .o_head_data(iq_bits),
         .i_pop(iq_pop),
         .o_head1_valid(iq1_valid), .o_head1_data(iq1_bits), .i_pop2(iq_pop2),
-        .o_push_ready3(iq_push_ready3), .o_head2_valid(iq2_valid), .o_head2_data(iq2_bits)
+        .o_push_ready3(iq_push_ready3), .o_head2_valid(iq2_valid), .o_head2_data(iq2_bits), .i_pop3(iq_pop3)
     );
 
     // ---------------- D: decode ----------------
@@ -872,10 +875,12 @@ module core
     uop_t uop;
     logic uop1_valid, issue_fire2;            // O4c: the second decoded uop, and its dispatch
     uop_t uop1;
+    logic uop2_valid, issue_fire3;            // W3f: the third
+    uop_t uop2;
 
     generate
         if (DISPATCH_W > 1) begin : g_dec2
-            qv_decode2 #(.CSR_NOSER(CSR_NOSER), .FPU_EN(FPU_EN), .ZICNTR_EN(ZICNTR_EN)) decode0 (
+            qv_decode2 #(.CSR_NOSER(CSR_NOSER), .FPU_EN(FPU_EN), .ZICNTR_EN(ZICNTR_EN), .SLOTS(DISPATCH_W)) decode0 (
                 .clk(clk), .rst(rst), .i_flush(fe_flush),
                 .i_fs(mstatus_fs_w), .i_frm(frm_w),
                 .i_mcounteren(mcounteren_w), .i_scounteren(scounteren_w),
@@ -887,7 +892,9 @@ module core
                 .i_iq_valid(iq_valid), .i_iq_data(iq_head), .i_iq1_valid(iq1_valid), .i_iq1_data(iq_head1),
                 .o_iq_pop(iq_pop), .o_iq_pop2(iq_pop2),
                 .o_valid(uop_valid), .o_uop(uop), .o_valid1(uop1_valid), .o_uop1(uop1),
-                .i_issue_n(issue_fire2 ? 2'd2 : issue_fire ? 2'd1 : 2'd0)
+                .i_iq2_valid(iq2_valid), .i_iq2_data(iq_head2), .o_iq_pop3(iq_pop3),
+                .o_valid2(uop2_valid), .o_uop2(uop2),
+                .i_issue_n(issue_fire3 ? 2'd3 : issue_fire2 ? 2'd2 : issue_fire ? 2'd1 : 2'd0)
             );
         end else begin : g_dec1
             qv_decode #(.CSR_NOSER(CSR_NOSER), .FPU_EN(FPU_EN), .ZICNTR_EN(ZICNTR_EN)) decode0 (
@@ -904,8 +911,11 @@ module core
             assign iq_pop2    = 1'b0;
             assign uop1_valid = 1'b0;
             assign uop1       = '0;
+            assign iq_pop3    = 1'b0;
+            assign uop2_valid = 1'b0;
+            assign uop2       = '0;
             /* verilator lint_off UNUSEDSIGNAL */
-            wire   dec1_unused = iq1_valid || (|iq1_bits) || issue_fire2;
+            wire   dec1_unused = iq1_valid || (|iq1_bits) || issue_fire2 || iq2_valid || (|iq2_bits) || issue_fire3;
             /* verilator lint_on UNUSEDSIGNAL */
         end
     endgenerate
@@ -951,11 +961,6 @@ module core
     logic [4:0]              alloc2_rd;
     rob_ctrl_t               alloc2_ctrl;
     // W3f: the third dispatching uop (slot 2) and its paths into the ROB and the register file
-    logic                    uop2_valid;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic                    issue_fire3;            // (decode takes it once it fills slot 2)
-    /* verilator lint_on UNUSEDSIGNAL */
-    uop_t                    uop2;
     logic [4:0]              rs1c_sel, rs2c_sel;
     logic [63:0]             rs1c_data, rs2c_data;
     logic [QV_ROB_TAG_W-1:0] l6_tag, l7_tag, alloc_tag2;
@@ -970,9 +975,6 @@ module core
     rs_opnd_t                src0_a, src0_b, src1_a, src1_b;   // read only by the RISCV_FORMAL block
     rs_opnd_t                src2_a, src2_b;
     /* verilator lint_on UNUSEDSIGNAL */
-    // (decode does not fill slot 2 yet)
-    assign uop2_valid = 1'b0;
-    assign uop2       = '0;
     logic                    res_valid;      // the LR/SC reservation, kept by commit
     logic [63:0]             res_addr;
     logic                    c_valid, c_rd_wen, c_rd_fp;
@@ -1994,9 +1996,9 @@ module core
         end
     endgenerate
     // O4: the width knobs whose paths exist so far (W3r: checked at elaboration, so it holds under synthesis too)
-    if (COMMIT_W < 1 || COMMIT_W > 3 || DISPATCH_W < 1 || DISPATCH_W > 2 || ALU_PORTS < 1 || ALU_PORTS > 2)
+    if (COMMIT_W < 1 || COMMIT_W > 3 || DISPATCH_W < 1 || DISPATCH_W > 3 || ALU_PORTS < 1 || ALU_PORTS > 2)
     begin : g_width_range
-        $error("core: COMMIT_W must be 1 to 3, DISPATCH_W and ALU_PORTS 1 or 2");
+        $error("core: COMMIT_W and DISPATCH_W must be 1 to 3, ALU_PORTS 1 or 2");
     end
     // W3r: qv_pkg's bus functions are written out for its seven buses
     if (MEM_ENGINES < 1 || MEM_ENGINES > 2 || (MEM_ENGINES > 1 && LSQ_DEPTH < 2)) begin : g_mem_range
