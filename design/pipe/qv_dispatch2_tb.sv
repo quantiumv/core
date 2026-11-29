@@ -42,7 +42,8 @@ module qv_dispatch2_tb #(
     parameter bit CSR_LATE  = 1'b0,
     parameter int COMMIT_W  = 1,
     parameter int SEED      = 1,
-    parameter int ALU_PORTS = 1
+    parameter int ALU_PORTS = 1,
+    parameter int DISPATCH_W = 2         // W3f: 3 dispatches slot 2 = script[k + 2] as well
 );
     import qv_pkg::*;
 
@@ -62,6 +63,15 @@ module qv_dispatch2_tb #(
     // ---------------- DUT backend ----------------
     logic                    uop_valid, uop1_valid, issue, issue2;
     uop_t                    uop, uop1;
+    // W3f: slot 2
+    logic                    uop2_valid, issue3, alloc3_valid, alloc3_rd_wen, alloc_ready3, l6_complete, l7_complete;
+    uop_t                    uop2;
+    logic [4:0]              rs1c_sel, rs2c_sel, alloc3_rd;
+    logic [63:0]             rs1c_data, rs2c_data, alloc3_pc, alloc3_next_pc, l6_value, l7_value;
+    logic [31:0]             alloc3_raw;
+    rob_ctrl_t               alloc3_ctrl;
+    logic [QV_ROB_TAG_W-1:0] alloc_tag2, l6_tag, l7_tag;
+    int                      n_triples = 0;
     logic [4:0]              rs1_sel, rs2_sel, rs1b_sel, rs2b_sel;
     logic [63:0]             rs1_data, rs2_data, rs1b_data, rs2b_data;
     logic                    alloc_valid, alloc_rd_wen, alloc_ready, rob_empty;
@@ -105,7 +115,7 @@ module qv_dispatch2_tb #(
         c_bus.value = rf_data;
     end
 
-    qv_issue #(.BYPASS_EN(BYPASS_EN), .CSR_LATE(CSR_LATE), .RS_DEPTH(RS_DEPTH), .DISPATCH_W(2),
+    qv_issue #(.BYPASS_EN(BYPASS_EN), .CSR_LATE(CSR_LATE), .RS_DEPTH(RS_DEPTH), .DISPATCH_W(DISPATCH_W),
                .ALU_PORTS(ALU_PORTS)) issue0 (
         .clk(clk), .rst(rst), .i_flush(1'b0),
         .i_uop_valid(uop_valid), .i_uop(uop), .o_issue(issue),
@@ -133,6 +143,13 @@ module qv_dispatch2_tb #(
         .o_alloc2_valid(alloc2_valid), .o_alloc2_pc(alloc2_pc), .o_alloc2_raw(alloc2_raw), .o_alloc2_rd(alloc2_rd),
         .o_alloc2_rd_wen(alloc2_rd_wen), .o_alloc2_next_pc(alloc2_next_pc), .o_alloc2_ctrl(alloc2_ctrl),
         .i_alloc_tag1(alloc_tag1), .i_alloc_ready2(alloc_ready2),
+        .i_uop2_valid(uop2_valid), .i_uop2(uop2), .o_issue3(issue3),
+        .o_rs1c_sel(rs1c_sel), .o_rs2c_sel(rs2c_sel), .i_rs1c_data(rs1c_data), .i_rs2c_data(rs2c_data),
+        .o_lookup6_tag(l6_tag), .i_lookup6_complete(l6_complete), .i_lookup6_value(l6_value),
+        .o_lookup7_tag(l7_tag), .i_lookup7_complete(l7_complete), .i_lookup7_value(l7_value),
+        .o_alloc3_valid(alloc3_valid), .o_alloc3_pc(alloc3_pc), .o_alloc3_raw(alloc3_raw), .o_alloc3_rd(alloc3_rd),
+        .o_alloc3_rd_wen(alloc3_rd_wen), .o_alloc3_next_pc(alloc3_next_pc), .o_alloc3_ctrl(alloc3_ctrl),
+        .i_alloc_tag2(alloc_tag2), .i_alloc_ready3(alloc_ready3),
         .o_src0_a(), .o_src0_b(), .o_src1_a(), .o_src1_b(),
         .o_alu1_req(fu1_req), .i_wbp(wbp)
     );
@@ -147,6 +164,11 @@ module qv_dispatch2_tb #(
         .i_alloc2_valid(alloc2_valid), .i_alloc2_pc(alloc2_pc), .i_alloc2_raw(alloc2_raw), .i_alloc2_rd(alloc2_rd),
         .i_alloc2_rd_wen(alloc2_rd_wen), .i_alloc2_next_pc(alloc2_next_pc), .i_alloc2_ctrl(alloc2_ctrl),
         .o_alloc_tag1(alloc_tag1), .o_alloc_ready2(alloc_ready2),
+        .i_alloc3_valid(alloc3_valid), .i_alloc3_pc(alloc3_pc), .i_alloc3_raw(alloc3_raw), .i_alloc3_rd(alloc3_rd),
+        .i_alloc3_rd_wen(alloc3_rd_wen), .i_alloc3_next_pc(alloc3_next_pc), .i_alloc3_ctrl(alloc3_ctrl),
+        .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
+        .i_lookup6_tag(l6_tag), .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
+        .i_lookup7_tag(l7_tag), .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
         .i_wb(wb), .i_wb2('0), .i_wb3('0), .i_wb5(wbp),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
@@ -208,6 +230,8 @@ module qv_dispatch2_tb #(
         .i_read_gpr_B_sel(rs2_sel), .o_read_gpr_B_data(rs2_data),
         .i_read_gpr_C_sel(rs1b_sel), .o_read_gpr_C_data(rs1b_data),
         .i_read_gpr_D_sel(rs2b_sel), .o_read_gpr_D_data(rs2b_data),
+        .i_read_gpr_E_sel(rs1c_sel), .o_read_gpr_E_data(rs1c_data),
+        .i_read_gpr_F_sel(rs2c_sel), .o_read_gpr_F_data(rs2c_data),
         .i_load_gpr(rf_we), .i_load_gpr_sel(rf_sel), .i_load_gpr_data(rf_data),
         .i_load2_gpr(rf2_we), .i_load2_gpr_sel(rf2_sel), .i_load2_gpr_data(rf2_data),
         .i_load3_gpr(rf3_we), .i_load3_gpr_sel(rf3_sel), .i_load3_gpr_data(rf3_data)
@@ -313,12 +337,21 @@ module qv_dispatch2_tb #(
         uop_valid  = run_en && (k < n_uops) && (bub_left == 0);
         uop1       = script[k + 1];
         uop1_valid = uop_valid && (k + 1 < n_uops) && (bubble[k + 1] == 0);
+        uop2       = script[k + 2];
+        uop2_valid = (DISPATCH_W > 2) && uop1_valid && (k + 2 < n_uops) && (bubble[k + 2] == 0);
     end
     always @(posedge clk) begin
         if (rst || !run_en) begin
         end else if (uop_valid && issue) begin
             issue_cyc[k] <= cyc;
-            if (issue2) begin
+            if (issue2 && issue3) begin                           // (W3f) a group of three
+                issue_cyc[k + 1] <= cyc;
+                issue_cyc[k + 2] <= cyc;
+                k         <= k + 3;
+                bub_left  <= (k + 3 < n_uops) ? bubble[k + 3] : 0;
+                n_pairs   <= n_pairs + 1;
+                n_triples <= n_triples + 1;
+            end else if (issue2) begin
                 issue_cyc[k + 1] <= cyc;
                 k        <= k + 2;
                 bub_left <= (k + 2 < n_uops) ? bubble[k + 2] : 0;
@@ -352,6 +385,27 @@ module qv_dispatch2_tb #(
                 rule_errs++;
                 $display("RULE: a pair dispatched without ROB room for two (cyc %0d)", cyc);
             end
+            // (W3f) slot 2: only with slots 0 and 1, with room for three, never an alone class, its allocation
+            if (issue3 && !(issue2 && uop2_valid)) begin
+                rule_errs++;
+                $display("RULE: o_issue3 without slot 1 dispatching and a valid slot 2 (cyc %0d)", cyc);
+            end
+            if (issue3 && (uop2.fu == QV_FU_CSR || uop2.fu == QV_FU_DIV || uop2.fu == QV_FU_SYS)) begin
+                rule_errs++;
+                $display("RULE: an alone class dispatched in slot 2 (cyc %0d)", cyc);
+            end
+            if (alloc3_valid != issue3) begin
+                rule_errs++;
+                $display("RULE: the third allocation is not o_issue3 (cyc %0d)", cyc);
+            end
+            if (issue3 && !alloc_ready3) begin
+                rule_errs++;
+                $display("RULE: a group of three dispatched without ROB room for three (cyc %0d)", cyc);
+            end
+            if (DISPATCH_W < 3 && issue3) begin
+                rule_errs++;
+                $display("RULE: a third dispatch below DISPATCH_W 3 (cyc %0d)", cyc);
+            end
             if (fu1_req.valid && (ALU_PORTS < 2 || qv_is_mul(fu1_req.op) || (fu_req.valid && fu_req.tag == fu1_req.tag)))
             begin
                 rule_errs++;
@@ -366,13 +420,16 @@ module qv_dispatch2_tb #(
         if (!rst && run_en) begin
             if (uop_valid && issue) idx_of_tag[alloc_tag] <= k;
             if (uop_valid && issue && issue2) idx_of_tag[alloc_tag1] <= k + 1;
+            if (uop_valid && issue && issue2 && issue3) idx_of_tag[alloc_tag2] <= k + 2;
             if (fu_req.valid)                                   // (sent straight on: dispatched this very cycle)
                 exec_cyc[(uop_valid && issue && fu_req.tag == alloc_tag) ? k
                          : (uop_valid && issue && issue2 && fu_req.tag == alloc_tag1) ? k + 1
+                         : (uop_valid && issue && issue2 && issue3 && fu_req.tag == alloc_tag2) ? k + 2
                          : idx_of_tag[fu_req.tag]] <= cyc;
             if (fu1_req.valid)                                  // (O4d) port 1
                 exec_cyc[(uop_valid && issue && fu1_req.tag == alloc_tag) ? k
                          : (uop_valid && issue && issue2 && fu1_req.tag == alloc_tag1) ? k + 1
+                         : (uop_valid && issue && issue2 && issue3 && fu1_req.tag == alloc_tag2) ? k + 2
                          : idx_of_tag[fu1_req.tag]] <= cyc;
         end
     end
@@ -976,8 +1033,12 @@ module qv_dispatch2_tb #(
                 run_script($sformatf("T5.%0d", j0), 200);
                 check($sformatf("T5.%0d: the first pair executes on both ports in one cycle", j0),
                       exec_cyc[1] - exec_cyc[0], 64'd0);
-                check($sformatf("T5.%0d: the second pair dispatches in one cycle", j0), issue_cyc[3] - issue_cyc[2],
-                      64'd0);
+                if (DISPATCH_W > 2 && RS_DEPTH > 0)   // (W3f) the first group is three: slot 2 waits for x9 in the station
+                    check($sformatf("T5.%0d: the first three dispatch in one cycle", j0), issue_cyc[2] - issue_cyc[0],
+                          64'd0);
+                else
+                    check($sformatf("T5.%0d: the second pair dispatches in one cycle", j0), issue_cyc[3] - issue_cyc[2],
+                          64'd0);
                 check($sformatf("T5.%0d: slot 0 takes port 1's result %s", j0, BYPASS_EN ? "the next cycle" : "a cycle later"),
                       exec_cyc[2] - exec_cyc[1], BYPASS_EN ? 64'd1 : 64'd2);
                 check($sformatf("T5.%0d: slot 1 takes port 1's result %s", j0, BYPASS_EN ? "the next cycle" : "a cycle later"),
@@ -1017,6 +1078,11 @@ module qv_dispatch2_tb #(
         if (COMMIT_W > 1 && RS_DEPTH > 0 && ROB_DEPTH > 2) check("R1: pairs retired", 64'(n_cpairs > 10), 64'd1);
         if (COMMIT_W > 2 && RS_DEPTH > 0 && ROB_DEPTH > 2) check("R1: groups of three retired", 64'(n_ctriples > 10), 64'd1);
         $display("qv_dispatch2_tb R1: %0d groups of three retired", n_ctriples);
+        $display("qv_dispatch2_tb R1: %0d groups of three dispatched", n_triples);
+        if (DISPATCH_W > 2 && RS_DEPTH > 0 && ROB_DEPTH > 2)
+            check("R1: groups of three dispatched", 64'(n_triples > 10), 64'd1);
+        else
+            check("R1: no group of three below DISPATCH_W 3", 64'(DISPATCH_W < 3 ? n_triples : 0), 64'd0);
 
         $display("");
         $display("qv_dispatch2_tb (BYPASS_EN=%0d ROB_DEPTH=%0d RS_DEPTH=%0d CSR_LATE=%0d COMMIT_W=%0d ALU_PORTS=%0d): %0d passed, %0d failed",
