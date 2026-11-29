@@ -1358,9 +1358,11 @@ Knob on, over W3a, W3b and W3c on (SoC unless named; the model is W3.0's W3e ste
 - Mutants: `w3e_unit_rob` 4 / 4, `w3e_unit_lsq` 5 / 5, `w3e_unit_lsq2` 4 / 4, `w3e_unit_issue` 2 / 2,
   `w3e_unit_regfile` 2 / 2; the 57 commit patterns the refactor moved re-anchored, all still killed; all 1534 patterns
   and 177 sed mutants match.
-- riscv-formal `pipe-w3` (new: `nret 3`, a RAM window, the triggers at 14): `causal_ch2` and `cover` (one instruction
-  on channel 2) PASS; `insn_add_ch2` and `insn_beq_ch2` reached their last step (15) and stopped there at the 4 h cap;
-  the rest of the subset is running.
+- riscv-formal `pipe-w3` (new: `nret 3`, a RAM window, the triggers at 14; the tree of `0deeaab`, bitwuzla, 4 h cap
+  per check, run 2026-11-29): `causal_ch2` (0:38:06 CPU), `pc_bwd_ch2` (0:38:04) and `cover` (one instruction on
+  channel 2, 1:32:26) PASS. `pc_fwd_ch2`, `reg_ch2` and `insn_add_ch2`, `insn_beq_ch2`, `insn_lw_ch2`, `insn_sw_ch2`
+  reached their last step (15) and `unique_ch2` its last (24), each stopped there by the cap with no answer: none
+  failed, and channel 2 is otherwise carried by lockstep and `commit_props`.
 
 ## CPI stack
 
