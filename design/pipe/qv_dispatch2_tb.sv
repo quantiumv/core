@@ -77,6 +77,15 @@ module qv_dispatch2_tb #(
     fu_req_t                 fu_req, fu1_req;
     logic                    head_valid, head1_valid, commit_pop, commit_pop2;
     rob_entry_t              head_entry, head1_entry;
+    // W3e (COMMIT_W 3): the third retirement
+    logic                    head2_valid, commit_pop3, rf3_we, c3_valid, c3_rd_wen, c3_rd_fp;
+    rob_entry_t              head2_entry;
+    rob_ctrl_t               head2_ctrl;
+    logic [QV_ROB_TAG_W-1:0] head2_tag, c3_tag;
+    logic [4:0]              rf3_sel, c3_rd, r2_rs1_addr, r2_rs2_addr, r2_rd_addr;
+    logic [63:0]             rf3_data, r2_order, r2_rd_wdata, r2_pc_rdata, r2_pc_wdata;
+    logic [31:0]             r2_insn;
+    int                      n_ctriples = 0;
     logic                    rf_we, rf2_we, c_valid, c_rd_wen, c2_valid, c2_rd_wen, c2_rd_fp, commit_now;
     logic [4:0]              rf_sel, rf2_sel, c_rd, c2_rd;
     logic [63:0]             rf_data, rf2_data, arch_pc, next_pc;
@@ -114,6 +123,8 @@ module qv_dispatch2_tb #(
         .i_commit_valid(c_valid), .i_commit_rd(c_rd), .i_commit_rd_wen(c_rd_wen), .i_commit_tag(c_tag),
         .i_commit2_valid(c2_valid), .i_commit2_rd(c2_rd), .i_commit2_rd_wen(c2_rd_wen), .i_commit2_rd_fp(c2_rd_fp),
         .i_commit2_tag(c2_tag),
+        .i_commit3_valid(c3_valid), .i_commit3_rd(c3_rd), .i_commit3_rd_wen(c3_rd_wen), .i_commit3_rd_fp(c3_rd_fp),
+        .i_commit3_tag(c3_tag),
         .i_wbc(c_bus),
         .i_uop1_valid(uop1_valid), .i_uop1(uop1), .o_issue2(issue2),
         .o_rs1b_sel(rs1b_sel), .o_rs2b_sel(rs2b_sel), .i_rs1b_data(rs1b_data), .i_rs2b_data(rs2b_data),
@@ -144,7 +155,9 @@ module qv_dispatch2_tb #(
         .o_head_valid(head_valid), .o_head_entry(head_entry), .o_head_tag(head_tag),
         .o_head_ctrl(head_ctrl), .i_commit_pop(commit_pop),
         .o_head1_valid(head1_valid), .o_head1_entry(head1_entry), .o_head1_tag(head1_tag),
-        .o_head1_ctrl(head1_ctrl), .i_commit_pop2(commit_pop2)
+        .o_head1_ctrl(head1_ctrl), .i_commit_pop2(commit_pop2),
+        .o_head2_valid(head2_valid), .o_head2_entry(head2_entry), .o_head2_tag(head2_tag),
+        .o_head2_ctrl(head2_ctrl), .i_commit_pop3(commit_pop3)
     );
 
     qv_exu_alu exu0 (.clk(clk), .rst(rst), .i_flush(1'b0), .i_req(fu_req), .o_wb(wb));
@@ -162,6 +175,15 @@ module qv_dispatch2_tb #(
         .i_head_ctrl(head_ctrl), .i_lsu_res('0), .o_commit_pop(commit_pop),
         .i_head1_valid(head1_valid), .i_head1_entry(head1_entry), .i_head1_tag(head1_tag),
         .i_head1_ctrl(head1_ctrl), .o_commit_pop2(commit_pop2),
+        .i_head2_valid(head2_valid), .i_head2_entry(head2_entry), .i_head2_tag(head2_tag),
+        .i_head2_ctrl(head2_ctrl), .o_commit_pop3(commit_pop3),
+        .o_regfile3_we(rf3_we), .o_regfile3_sel(rf3_sel), .o_regfile3_data(rf3_data),
+        .o_commit3_valid(c3_valid), .o_commit3_rd(c3_rd), .o_commit3_rd_wen(c3_rd_wen), .o_commit3_rd_fp(c3_rd_fp),
+        .o_commit3_tag(c3_tag),
+        .o_rvfi2_order(r2_order), .o_rvfi2_insn(r2_insn),
+        .o_rvfi2_rs1_addr(r2_rs1_addr), .o_rvfi2_rs2_addr(r2_rs2_addr),
+        .o_rvfi2_rd_addr(r2_rd_addr), .o_rvfi2_rd_wdata(r2_rd_wdata),
+        .o_rvfi2_pc_rdata(r2_pc_rdata), .o_rvfi2_pc_wdata(r2_pc_wdata),
         // no trap or mret ever reaches commit here; a CSR op (CSR_LATE only, read-only, not serializing) reads CSR_VAL
         .i_csr_rdata(CSR_VAL), .i_mtvec(64'b0), .i_mepc(64'b0), .i_fetch_idle(1'b1),
         .o_regfile_we(rf_we), .o_regfile_sel(rf_sel), .o_regfile_data(rf_data),
@@ -187,7 +209,8 @@ module qv_dispatch2_tb #(
         .i_read_gpr_C_sel(rs1b_sel), .o_read_gpr_C_data(rs1b_data),
         .i_read_gpr_D_sel(rs2b_sel), .o_read_gpr_D_data(rs2b_data),
         .i_load_gpr(rf_we), .i_load_gpr_sel(rf_sel), .i_load_gpr_data(rf_data),
-        .i_load2_gpr(rf2_we), .i_load2_gpr_sel(rf2_sel), .i_load2_gpr_data(rf2_data)
+        .i_load2_gpr(rf2_we), .i_load2_gpr_sel(rf2_sel), .i_load2_gpr_data(rf2_data),
+        .i_load3_gpr(rf3_we), .i_load3_gpr_sel(rf3_sel), .i_load3_gpr_data(rf3_data)
     );
 
     // ---------------- golden model ----------------
@@ -363,12 +386,20 @@ module qv_dispatch2_tb #(
     function automatic logic [63:0] rf_val1(input logic [4:0] a);
         return (a != 5'd0 && rf_we && rf_sel == a) ? rf_data : rf_val(a);
     endfunction
+    // (W3e) channel 2's: channel 1's write over channel 0's
+    function automatic logic [63:0] rf_val2(input logic [4:0] a);
+        return (a != 5'd0 && rf2_we && rf2_sel == a) ? rf2_data : rf_val1(a);
+    endfunction
     int n_ret, ret_errs;
     always @(posedge clk) begin
         if (!rst && run_en) begin
             if (commit_pop2 && !commit_now) begin
                 ret_errs++;
                 $display("RETIRE: a second retirement without the first (cyc %0d)", cyc);
+            end
+            if (commit_pop3 && !commit_pop2) begin
+                ret_errs++;
+                $display("RETIRE: a third retirement without the second (cyc %0d)", cyc);
             end
             if (commit_now) begin
                 if (r_order != 64'(n_ret) || r_pc_rdata != 64'(4 * n_ret) || r_insn != raw_of(n_ret)
@@ -393,7 +424,21 @@ module qv_dispatch2_tb #(
                             $display("RETIRE MISMATCH ch1 #%0d: order=%0d pc=%h insn=%h rd_wdata=%h (exp %h)",
                                      n_ret + 1, r1_order, r1_pc_rdata, r1_insn, r1_rd_wdata, exp_wdata[n_ret + 1]);
                     end
-                    n_ret    <= n_ret + 2;
+                    if (commit_pop3) begin
+                        if (r2_order != 64'(n_ret + 2) || r2_pc_rdata != 64'(4 * (n_ret + 2))
+                                || r2_insn != raw_of(n_ret + 2) || r2_rd_wdata != exp_wdata[n_ret + 2]
+                                || r2_pc_wdata != 64'(4 * (n_ret + 2) + 4)
+                                || r2_rs1_addr != exp_rs1[n_ret + 2] || r2_rs2_addr != exp_rs2[n_ret + 2]
+                                || rf_val2(r2_rs1_addr) != exp_rs1_v[n_ret + 2]
+                                || rf_val2(r2_rs2_addr) != exp_rs2_v[n_ret + 2]) begin
+                            ret_errs++;
+                            if (ret_errs <= 5)
+                                $display("RETIRE MISMATCH ch2 #%0d: order=%0d pc=%h insn=%h rd_wdata=%h (exp %h)",
+                                         n_ret + 2, r2_order, r2_pc_rdata, r2_insn, r2_rd_wdata, exp_wdata[n_ret + 2]);
+                        end
+                        n_ctriples <= n_ctriples + 1;
+                    end
+                    n_ret    <= n_ret + (commit_pop3 ? 3 : 2);
                     n_cpairs <= n_cpairs + 1;
                 end else
                     n_ret <= n_ret + 1;
@@ -444,6 +489,8 @@ module qv_dispatch2_tb #(
             check($sformatf("%s: no claim left on x%0d", tag, r), {63'b0, issue0.prod_busy_q[r]}, 64'd0);
         if (COMMIT_W == 1)
             check({tag, ": one-wide commit never retires two"}, 64'(n_cpairs), 64'd0);
+        if (COMMIT_W < 3)
+            check({tag, ": commit never retires three below COMMIT_W 3"}, 64'(n_ctriples), 64'd0);
         run_en = 1'b0;
     endtask
 
@@ -967,7 +1014,9 @@ module qv_dispatch2_tb #(
         if (RS_DEPTH > 0 || ALU_PORTS > 1) check("R1: pairs dispatched", 64'(n_pairs > 10), 64'd1);
         else                               check("R1: no station: no pair", 64'(n_pairs), 64'd0);
         // (with no station nothing backs up: every entry completes the cycle after the one ahead of it retires)
-        if (COMMIT_W > 1 && RS_DEPTH > 0) check("R1: pairs retired", 64'(n_cpairs > 10), 64'd1);
+        if (COMMIT_W > 1 && RS_DEPTH > 0 && ROB_DEPTH > 2) check("R1: pairs retired", 64'(n_cpairs > 10), 64'd1);
+        if (COMMIT_W > 2 && RS_DEPTH > 0 && ROB_DEPTH > 2) check("R1: groups of three retired", 64'(n_ctriples > 10), 64'd1);
+        $display("qv_dispatch2_tb R1: %0d groups of three retired", n_ctriples);
 
         $display("");
         $display("qv_dispatch2_tb (BYPASS_EN=%0d ROB_DEPTH=%0d RS_DEPTH=%0d CSR_LATE=%0d COMMIT_W=%0d ALU_PORTS=%0d): %0d passed, %0d failed",
