@@ -46,6 +46,10 @@ module lockstep_irq (
     input  logic         rvfi_valid2 = 1'b0,
     input  logic         magic_clr_we2 = 1'b0,
     input  logic [31:0]  magic_clr_wdata2 = 32'b0,
+    // ... and a third (a core that retires three, W3): one more step, after the second
+    input  logic         rvfi_valid3 = 1'b0,
+    input  logic         magic_clr_we3 = 1'b0,
+    input  logic [31:0]  magic_clr_wdata3 = 32'b0,
 
     output logic o_mtip,
     output logic o_meip,
@@ -54,13 +58,16 @@ module lockstep_irq (
     logic [31:0] lfsr_q;
     wire  [31:0] lfsr_next  = lfsr_q ^ (lfsr_q << 13) ^ (lfsr_q >> 17) ^ (lfsr_q << 5);
     wire  [31:0] lfsr_next2 = lfsr_next ^ (lfsr_next << 13) ^ (lfsr_next >> 17) ^ (lfsr_next << 5);
+    wire  [31:0] lfsr_next3 = lfsr_next2 ^ (lfsr_next2 << 13) ^ (lfsr_next2 >> 17) ^ (lfsr_next2 << 5);
 
     logic pending_mtip_q, pending_meip_q, pending_seip_q;
     wire  do_clear  = magic_clr_we && (magic_clr_wdata != 32'b0);
     wire  do_clear2 = magic_clr_we2 && (magic_clr_wdata2 != 32'b0);
+    wire  do_clear3 = magic_clr_we3 && (magic_clr_wdata3 != 32'b0);
 
-    // the levels after this cycle's retirement, or retirements, each as one step (a clear wins over a new assert)
-    logic m_mtip, m_meip, m_seip, n_mtip, n_meip, n_seip;
+    // the levels after this cycle's retirement, or retirements, each as one step (a clear wins over a new assert):
+    // m_* after the first, n_* after the second, t_* after the third (the cycle's result)
+    logic m_mtip, m_meip, m_seip, n_mtip, n_meip, n_seip, t_mtip, t_meip, t_seip;
     always_comb begin
         m_mtip = pending_mtip_q;
         m_meip = pending_meip_q;
@@ -86,6 +93,18 @@ module lockstep_irq (
             if (irq_mode_i >= 32'd2 && lfsr_next2[15:8] < density_i[7:0])  n_meip = 1'b1;
             if (irq_mode_i >= 32'd2 && lfsr_next2[23:16] < density_i[7:0]) n_seip = 1'b1;
         end
+        t_mtip = n_mtip;
+        t_meip = n_meip;
+        t_seip = n_seip;
+        if (do_clear3) begin
+            t_mtip = 1'b0;
+            t_meip = 1'b0;
+            t_seip = 1'b0;
+        end else if (irq_mode_i != 32'b0 && rvfi_valid3) begin
+            if (lfsr_next3[7:0] < density_i[7:0])                           t_mtip = 1'b1;
+            if (irq_mode_i >= 32'd2 && lfsr_next3[15:8] < density_i[7:0])  t_meip = 1'b1;
+            if (irq_mode_i >= 32'd2 && lfsr_next3[23:16] < density_i[7:0]) t_seip = 1'b1;
+        end
     end
 
     always_ff @(posedge clk) begin
@@ -95,10 +114,11 @@ module lockstep_irq (
             pending_meip_q <= 1'b0;
             pending_seip_q <= 1'b0;
         end else begin
-            if (irq_mode_i != 32'b0 && rvfi_valid) lfsr_q <= rvfi_valid2 ? lfsr_next2 : lfsr_next;
-            pending_mtip_q <= n_mtip;
-            pending_meip_q <= n_meip;
-            pending_seip_q <= n_seip;
+            if (irq_mode_i != 32'b0 && rvfi_valid)
+                lfsr_q <= rvfi_valid3 ? lfsr_next3 : rvfi_valid2 ? lfsr_next2 : lfsr_next;
+            pending_mtip_q <= t_mtip;
+            pending_meip_q <= t_meip;
+            pending_seip_q <= t_seip;
         end
     end
 
@@ -122,9 +142,9 @@ module lockstep_irq (
             {vis_mtip_q, vis_meip_q, vis_seip_q} <= 3'b0;
             {prv_mtip_q, prv_meip_q, prv_seip_q} <= 3'b0;
         end else if (rvfi_valid && bnd_i) begin
-            {prv_mtip_q, prv_meip_q, prv_seip_q} <= {n_mtip, n_meip, n_seip};
+            {prv_mtip_q, prv_meip_q, prv_seip_q} <= {t_mtip, t_meip, t_seip};
             {vis_mtip_q, vis_meip_q, vis_seip_q} <= late_i ? {prv_mtip_q, prv_meip_q, prv_seip_q}
-                                                           : {n_mtip, n_meip, n_seip};
+                                                           : {t_mtip, t_meip, t_seip};
         end
     end
 

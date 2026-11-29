@@ -114,6 +114,21 @@ module lockstep_side #(
     output logic [63:0] o1_minstret,
     output logic [15:0] o1_fp_word,
     output logic [63:0] o1_fp_wdata,
+    // (W3) a third, channel 2 of a core that retires three a cycle (0 otherwise), behind channel 1: the same rules,
+    // its minstret and FP state as channels 0 and 1 left them
+    output logic        rvfi2_valid,
+    output logic [63:0] rvfi2_order,
+    output logic [31:0] rvfi2_insn,
+    output logic        rvfi2_trap, rvfi2_intr,
+    output logic [1:0]  rvfi2_mode,
+    output logic [4:0]  rvfi2_rs1_addr, rvfi2_rs2_addr, rvfi2_rd_addr,
+    output logic [63:0] rvfi2_rs1_rdata, rvfi2_rs2_rdata, rvfi2_rd_wdata,
+    output logic [63:0] rvfi2_pc_rdata, rvfi2_pc_wdata,
+    output logic [63:0] rvfi2_mem_addr, rvfi2_mem_rdata, rvfi2_mem_wdata,
+    output logic [7:0]  rvfi2_mem_rmask, rvfi2_mem_wmask,
+    output logic [63:0] o2_minstret,
+    output logic [15:0] o2_fp_word,
+    output logic [63:0] o2_fp_wdata,
 
     // derived cause/tval, same technique as testbench/rvfi_tracer.sv
     output logic [63:0] o_cause,
@@ -223,12 +238,15 @@ module lockstep_side #(
     logic [NRET*64-1:0] p_csr_medeleg_rmask, p_csr_medeleg_wmask, p_csr_medeleg_rdata, p_csr_medeleg_wdata;
     logic [1:0]         fs1;        // (channel 1) mstatus.FS and fflags as channel 0 left them
     logic [4:0]         fflags1;
+    logic [1:0]         fs2;        // (channel 2) ... as channels 0 and 1 left them
+    logic [4:0]         fflags2;
 
     // Zicntr: time on this side counts this side's own retirements (the value before this cycle's). Both cores read
     // a CSR in the cycle it retires, so a time read returns the same number on both sides at the same retirement;
     // the real mtime counts clock cycles, which the two cores spend differently.
     logic [63:0] time_q;
-    always_ff @(posedge clk) time_q <= rst ? 64'b0 : time_q + {63'b0, rvfi_valid} + {63'b0, rvfi1_valid};
+    always_ff @(posedge clk) time_q <= rst ? 64'b0 : time_q + {63'b0, rvfi_valid} + {63'b0, rvfi1_valid}
+                                                            + {63'b0, rvfi2_valid};
 
     // the port list both branches share
 `define LS_CORE_PORTS \
@@ -294,9 +312,16 @@ module lockstep_side #(
             final if (LS_FETCH16) $display("LOCKSTEP_FB2 %0d", fb2_n);
             assign fs1     = (ch0_fp && core0.csr_file0.fs_dirty) ? 2'b11 : core0.mstatus_fs_w;
             assign fflags1 = ch0_fp ? (core0.fflags_w | core0.c_fp_accrue) : core0.fflags_w;
+            // (W3) channel 2's, as channels 0 and 1 left them: a group writes FP state at most once, so when one of
+            // those two did, FS and fflags as csr_file0 is about to update them (for that one), else as they are
+            wire ch01_fp = core0.commit0.s_fpw[0] || (core0.commit0.ret[1] && core0.commit0.s_fpw[1]);
+            assign fs2     = (ch01_fp && core0.csr_file0.fs_dirty) ? 2'b11 : core0.mstatus_fs_w;
+            assign fflags2 = ch01_fp ? (core0.fflags_w | core0.c_fp_accrue) : core0.fflags_w;
 `else
             assign fs1     = 2'b0;
             assign fflags1 = 5'b0;
+            assign fs2     = 2'b0;
+            assign fflags2 = 5'b0;
 `endif
 `ifdef LS_HAVE_PIPE
             // the pipelined core takes an interrupt, a halt or an EBREAK/trigger entry without waiting for the LSU, which is
@@ -351,6 +376,8 @@ module lockstep_side #(
             ref_core #(.QV_MUTANT(QV_MUTANT)) core0 (`LS_CORE_PORTS);
             assign fs1     = 2'b0;                   // one channel
             assign fflags1 = 5'b0;
+            assign fs2     = 2'b0;
+            assign fflags2 = 5'b0;
         end
     endgenerate
     `undef LS_CORE_PORTS
@@ -464,6 +491,60 @@ module lockstep_side #(
         end
     endgenerate
 
+    // channel 2 (W3): the third retirement of a group, likewise (minstret counts channels 0 and 1)
+    generate
+        if (NRET > 2) begin : g_ch2
+            assign rvfi2_valid = p_valid[2];
+            assign rvfi2_order = p_order[191:128];
+            assign rvfi2_insn = p_insn[95:64];
+            assign rvfi2_trap = p_trap[2];
+            assign rvfi2_intr = p_intr[2];
+            assign rvfi2_mode = p_mode[5:4];
+            assign rvfi2_rs1_addr = p_rs1_addr[14:10];
+            assign rvfi2_rs2_addr = p_rs2_addr[14:10];
+            assign rvfi2_rd_addr = p_rd_addr[14:10];
+            assign rvfi2_rs1_rdata = p_rs1_rdata[191:128];
+            assign rvfi2_rs2_rdata = p_rs2_rdata[191:128];
+            assign rvfi2_rd_wdata = p_rd_wdata[191:128];
+            assign rvfi2_pc_rdata = p_pc_rdata[191:128];
+            assign rvfi2_pc_wdata = p_pc_wdata[191:128];
+            assign rvfi2_mem_addr = p_mem_addr[191:128];
+            assign rvfi2_mem_rdata = p_mem_rdata[191:128];
+            assign rvfi2_mem_wdata = p_mem_wdata[191:128];
+            assign rvfi2_mem_rmask = p_mem_rmask[23:16];
+            assign rvfi2_mem_wmask = p_mem_wmask[23:16];
+            assign o2_fp_wdata = p_frd_wdata[191:128];
+            assign o2_fp_word  = {p_frd_wvalid[2], p_frd_addr[14:10], fs2, g_core.core0.frm_w, fflags2};
+            assign o2_minstret = g_core.core0.csr_file0.minstret_q + 64'd2;
+        end else begin : g_noch2
+            assign rvfi2_valid = '0;
+            assign rvfi2_order = '0;
+            assign rvfi2_insn = '0;
+            assign rvfi2_trap = '0;
+            assign rvfi2_intr = '0;
+            assign rvfi2_mode = '0;
+            assign rvfi2_rs1_addr = '0;
+            assign rvfi2_rs2_addr = '0;
+            assign rvfi2_rd_addr = '0;
+            assign rvfi2_rs1_rdata = '0;
+            assign rvfi2_rs2_rdata = '0;
+            assign rvfi2_rd_wdata = '0;
+            assign rvfi2_pc_rdata = '0;
+            assign rvfi2_pc_wdata = '0;
+            assign rvfi2_mem_addr = '0;
+            assign rvfi2_mem_rdata = '0;
+            assign rvfi2_mem_wdata = '0;
+            assign rvfi2_mem_rmask = '0;
+            assign rvfi2_mem_wmask = '0;
+            assign o2_fp_wdata = 64'b0;
+            assign o2_fp_word  = 16'b0;
+            assign o2_minstret = 64'b0;
+            /* verilator lint_off UNUSEDSIGNAL */
+            wire   fs2_unused  = |{fs2, fflags2};
+            /* verilator lint_on UNUSEDSIGNAL */
+        end
+    endgenerate
+
     logic        magic_set_we, magic_clr_we;
     logic [31:0] magic_set_wdata, magic_clr_wdata;
 
@@ -508,6 +589,9 @@ module lockstep_side #(
     wire        ret_clr_we1    = rvfi1_valid && !rvfi1_trap && (rvfi1_mem_wmask[7:4] != 4'b0)
                                  && (rvfi1_mem_addr[31:3] == MAGIC_DWORD[31:3]);
     wire [31:0] ret_clr_wdata1 = rvfi1_mem_wdata[63:32];
+    wire        ret_clr_we2    = rvfi2_valid && !rvfi2_trap && (rvfi2_mem_wmask[7:4] != 4'b0)
+                                 && (rvfi2_mem_addr[31:3] == MAGIC_DWORD[31:3]);
+    wire [31:0] ret_clr_wdata2 = rvfi2_mem_wdata[63:32];
 
     lockstep_irq irq0 (
         .clk(clk), .rst(rst),
@@ -516,6 +600,7 @@ module lockstep_side #(
         .rvfi_valid(rvfi_valid),
         .magic_clr_we(ret_clr_we), .magic_clr_wdata(ret_clr_wdata),
         .rvfi_valid2(rvfi1_valid), .magic_clr_we2(ret_clr_we1), .magic_clr_wdata2(ret_clr_wdata1),
+        .rvfi_valid3(rvfi2_valid), .magic_clr_we3(ret_clr_we2), .magic_clr_wdata3(ret_clr_wdata2),
         .o_mtip(irq_mtip), .o_meip(irq_meip), .o_seip(irq_seip)
     );
 
@@ -550,7 +635,8 @@ module lockstep_side #(
         .clk(clk), .rst(rst),
         .mode_i(dbg_mode_i), .seed_i(dbg_seed_i), .density_i(dbg_density_i), .feat_i(dbg_feat_i),
         .late_i(dbg_late_i), .max_retire_i(dbg_max_retire_i),
-        .rvfi_valid(rvfi_valid), .rvfi_valid2(rvfi1_valid), .debug_mode_i(dbg_halted), .bnd_mode_i(bnd_mode_i), .last_bnd_i(last_bnd_q),
+        .rvfi_valid(rvfi_valid), .rvfi_valid2(rvfi1_valid), .rvfi_valid3(rvfi2_valid),
+        .debug_mode_i(dbg_halted), .bnd_mode_i(bnd_mode_i), .last_bnd_i(last_bnd_q),
         .o_reg_addr(dmi_addr), .o_reg_wdata(dmi_wdata), .o_reg_we(dmi_we), .i_reg_rdata(dmi_rdata),
         .o_halt_req(script_halt_req),
         .o_ev_valid(ev_valid_raw), .o_ev_kind(o_ev_kind), .o_ev_order(o_ev_order),
