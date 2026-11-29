@@ -652,6 +652,9 @@ module core
     logic [1:0]  ras_op0, ras_op1;
     logic [63:0] ras_addr0, ras_addr1, ras_top, ras_c_addr;
     ras_snap_t   ras_snap0, ras_snap1, kill_snap;   // (O3) the stack after the aligner's ops; the branch's at a kill
+    /* verilator lint_off UNUSEDSIGNAL */
+    ras_snap_t   ras_snap2;                         // (W3f) ... after a third op (wired in W3f-2)
+    /* verilator lint_on UNUSEDSIGNAL */
     generate
         if (RAS_DEPTH > 0) begin : g_ras
             qv_ras #(.DEPTH(RAS_DEPTH), .REPAIR(RAS_REPAIR)) ras0 (
@@ -659,13 +662,15 @@ module core
                 .i_sp_op0(ras_op0), .i_sp_addr0(ras_addr0), .i_sp_op1(ras_op1), .i_sp_addr1(ras_addr1),
                 .i_cm_push(ras_push), .i_cm_addr(ras_c_addr), .i_cm_pop(ras_pop), .i_flush(flush),
                 .o_top(ras_top), .o_has1(ras_has1),
-                .o_snap0(ras_snap0), .o_snap1(ras_snap1), .i_restore(xr_kill), .i_restore_snap(kill_snap)
+                .o_snap0(ras_snap0), .o_snap1(ras_snap1), .o_snap2(ras_snap2), .i_restore(xr_kill),
+                .i_restore_snap(kill_snap)
             );
         end else begin : g_noras
             assign ras_top   = 64'b0;
             assign ras_has1  = 1'b0;
             assign ras_snap0 = '0;
             assign ras_snap1 = '0;
+            assign ras_snap2 = '0;
         end
     endgenerate
 
@@ -717,6 +722,13 @@ module core
     fe_instr_t    iq_head;
     assign iq_head = iq_bits;
     logic         iq1_valid, iq_pop2;          // O4c: the entry behind the IQ head, and a second pop
+    // W3f: the third dispatch slot's nets, from the leaves that have it so far (wired through in W3f-3)
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic                    iq_push_ready3, iq2_valid, alloc_ready3, l6_complete, l7_complete;
+    logic [FE_W-1:0]         iq2_bits;
+    logic [QV_ROB_TAG_W-1:0] alloc_tag2;
+    logic [63:0]             l6_value, l7_value, rs1c_data, rs2c_data;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [FE_W-1:0] iq1_bits;
     /* verilator lint_off UNUSEDSIGNAL */
     fe_instr_t    iq_head1;                    // (read only with DISPATCH_W 2)
@@ -853,7 +865,8 @@ module core
         .o_push_ready(iq_push_ready), .o_push_ready1(iq_push_ready1),
         .o_head_valid(iq_valid), .o_head_data(iq_bits),
         .i_pop(iq_pop),
-        .o_head1_valid(iq1_valid), .o_head1_data(iq1_bits), .i_pop2(iq_pop2)
+        .o_head1_valid(iq1_valid), .o_head1_data(iq1_bits), .i_pop2(iq_pop2),
+        .o_push_ready3(iq_push_ready3), .o_head2_valid(iq2_valid), .o_head2_data(iq2_bits)
     );
 
     // ---------------- D: decode ----------------
@@ -1041,6 +1054,9 @@ module core
         .o_alloc_tag1(alloc_tag1), .o_alloc_ready2(alloc_ready2),
         .i_lookup4_tag(l4_tag), .o_lookup4_complete(l4_complete), .o_lookup4_value(l4_value),
         .i_lookup5_tag(l5_tag), .o_lookup5_complete(l5_complete), .o_lookup5_value(l5_value),
+        .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
+        .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
+        .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
         .o_empty(rob_empty), .i_wb(wb_bus), .i_wb2(lsu_wb), .i_wb3(div_wb),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
@@ -1747,6 +1763,7 @@ module core
         .i_read_gpr_B_sel(dm_access_active ? i_dm_gpr_sel : rs2_sel), .o_read_gpr_B_data(rs2_data),
         .i_read_gpr_C_sel(rs1b_sel), .o_read_gpr_C_data(rs1b_data),       // (O4c) slot 1's sources
         .i_read_gpr_D_sel(rs2b_sel), .o_read_gpr_D_data(rs2b_data),
+        .o_read_gpr_E_data(rs1c_data), .o_read_gpr_F_data(rs2c_data),
         .i_load_gpr(dm_access_active ? i_dm_gpr_we : rf_we),
         .i_load_gpr_sel(dm_access_active ? i_dm_gpr_sel : rf_sel),
         .i_load_gpr_data(dm_access_active ? i_dm_gpr_wdata : rf_data),

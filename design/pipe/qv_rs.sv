@@ -54,6 +54,10 @@ module qv_rs #(
     input  logic                             i_push2 = 1'b0,
     input  qv_pkg::rs_entry_t                i_push2_e = '0,
     output logic                             o_room2,
+    // W3f: a third (the youngest of three, behind the pushes before it), only with room for all that are pushed
+    input  logic                             i_push3 = 1'b0,
+    input  qv_pkg::rs_entry_t                i_push3_e = '0,
+    output logic                             o_room3,
     output logic                             o_has_div,        // an entry is a divide: a dispatching one may not pass it
     output logic                             o_has_fds,        // an entry is an FP divide/square root: likewise
     output logic [7:0]                       o_used,           // (O7) entries held (for the perf monitor)
@@ -162,6 +166,7 @@ module qv_rs #(
     end
     assign o_room = !v_q[DEPTH-1];
     assign o_room2 = (DEPTH > 1) && !v_q[(DEPTH > 1) ? DEPTH - 2 : 0];
+    assign o_room3 = (DEPTH > 2) && !v_q[(DEPTH > 2) ? DEPTH - 3 : 0];
 
     // ---------------- requests ----------------
     /* verilator lint_off UNUSEDSIGNAL */
@@ -223,8 +228,10 @@ module qv_rs #(
     logic      n_v [0:DEPTH-1];
 
     always_comb begin
-        rs_entry_t x, y;
-        int        j, k;
+        rs_entry_t x, y, z;
+        int        j, k, k3;
+        z  = '0;
+        k3 = 0;
         x = '0;
         y = '0;
         j = 0;
@@ -264,6 +271,18 @@ module qv_rs #(
                 n_v[k] = 1'b1;
             end
         end
+        // (W3f) the third behind both
+        if (i_push3) begin
+            k3  = j + (i_push ? 1 : 0) + (i_push2 ? 1 : 0);
+            z   = i_push3_e;
+            z.a = qv_opnd_wake(z.a, bus);
+            z.b = qv_opnd_wake(z.b, bus);
+            z.c = qv_opnd_wake(z.c, bus);
+            if (k3 < DEPTH) begin
+                n_e[k3] = z;
+                n_v[k3] = 1'b1;
+            end
+        end
     end
 
     always_ff @(posedge clk) begin
@@ -281,6 +300,8 @@ module qv_rs #(
             $error("qv_rs: two pushes with room for one");
         if (!rst && !i_flush && i_push2 && !i_push && !o_room)
             $error("qv_rs: a second push with no room");
+        if (!rst && !i_flush && i_push3 && ((i_push && i_push2) ? !o_room3 : (i_push || i_push2) ? !o_room2 : !o_room))
+            $error("qv_rs: a third push without room for all that are pushed");
         if (!rst && o_alu_req.valid && o_bru_req.valid)
             $error("qv_rs: ALU and BRU selected together");
     end

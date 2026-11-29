@@ -377,6 +377,9 @@ module qv_issue #(
 
     // the station's view of the ports (all 0 without one)
     logic     rs_room, rs_room2, rs_has_div, rs_has_fds, rs_sel_ab, rs_sel_div, rs_sel_fpu, rs_sel_p1;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic     rs_room3;                                         // (W3f: read once a third slot dispatches)
+    /* verilator lint_on UNUSEDSIGNAL */
     fu_req_t  rs_alu_req, rs_bru_req, rs_div_req, rs_alu1_req;
     fpu_req_t rs_fpu_req;
 
@@ -672,7 +675,7 @@ module qv_issue #(
             qv_rs #(.DEPTH(RS_DEPTH), .BYPASS_EN(BYPASS_EN), .LSU_BYPASS(LSU_BYPASS), .ALU_PORTS(ALU_PORTS)) rs0 (
                 .clk(clk), .rst(rst), .i_flush(i_flush), .i_kill_vec(i_kill_vec),
                 .i_push(o_issue && to_rs), .i_push_e(pe), .o_room(rs_room),
-                .i_push2(o_issue2 && to_rs1), .i_push2_e(pe1), .o_room2(rs_room2),
+                .i_push2(o_issue2 && to_rs1), .i_push2_e(pe1), .o_room2(rs_room2), .o_room3(rs_room3),
                 .o_has_div(rs_has_div), .o_has_fds(rs_has_fds),
                 .o_used(rs_used),
                 .i_wb(i_wb), .i_wbp(i_wbp), .i_wbl(i_wbl), .i_wbd(i_wbd), .i_wbf(i_wbf), .i_wbc(i_wbc),

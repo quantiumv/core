@@ -39,6 +39,8 @@ module qv_ras #(
     input  logic [63:0] i_sp_addr0,
     input  logic [1:0]  i_sp_op1,
     input  logic [63:0] i_sp_addr1,
+    input  logic [1:0]  i_sp_op2 = 2'b00,  // W3f: a third (the aligner's third slot), after op 1
+    input  logic [63:0] i_sp_addr2 = 64'b0,
 
     // commit's operations this cycle
     input  logic        i_cm_push,
@@ -54,6 +56,7 @@ module qv_ras #(
     // (O3, REPAIR > 0) the stack after op 0 and after ops 0 and 1, and a recovery at execute
     output qv_pkg::ras_snap_t o_snap0,
     output qv_pkg::ras_snap_t o_snap1,
+    output qv_pkg::ras_snap_t o_snap2,      // (W3f) ... and after ops 0 to 2
     input  logic              i_restore = 1'b0,
     /* verilator lint_off UNUSEDSIGNAL */   // (its global-history fields are qv_gshare's)
     input  qv_pkg::ras_snap_t i_restore_snap = '0
@@ -89,8 +92,8 @@ module qv_ras #(
     logic [W-1:0]     c_next, c_mid;
     logic [CNT_W-1:0] c_next_n, c_mid_n;
     // the speculative stack after the aligner's operations
-    logic [W-1:0]     s_mid, s_next;
-    logic [CNT_W-1:0] s_mid_n, s_next_n;
+    logic [W-1:0]     s_mid, s_next, s_next3;
+    logic [CNT_W-1:0] s_mid_n, s_next_n, s_next3_n;
     always_comb begin
         c_mid    = i_cm_pop ? pop(c_q) : c_q;
         c_mid_n  = i_cm_pop ? n_pop(c_n_q) : c_n_q;
@@ -101,6 +104,9 @@ module qv_ras #(
         s_mid_n  = (i_sp_op0 == 2'b01) ? n_push(s_n_q) : (i_sp_op0 == 2'b10) ? n_pop(s_n_q) : s_n_q;
         s_next   = (i_sp_op1 == 2'b01) ? push(s_mid, i_sp_addr1) : (i_sp_op1 == 2'b10) ? pop(s_mid) : s_mid;
         s_next_n = (i_sp_op1 == 2'b01) ? n_push(s_mid_n) : (i_sp_op1 == 2'b10) ? n_pop(s_mid_n) : s_mid_n;
+        // (W3f) the third op, after the first two
+        s_next3   = (i_sp_op2 == 2'b01) ? push(s_next, i_sp_addr2) : (i_sp_op2 == 2'b10) ? pop(s_next) : s_next;
+        s_next3_n = (i_sp_op2 == 2'b01) ? n_push(s_next_n) : (i_sp_op2 == 2'b10) ? n_pop(s_next_n) : s_next_n;
     end
 
     always_ff @(posedge clk) begin
@@ -114,8 +120,8 @@ module qv_ras #(
                 s_q   <= c_next;
                 s_n_q <= c_next_n;
             end else begin
-                s_q   <= s_next;
-                s_n_q <= s_next_n;
+                s_q   <= s_next3;
+                s_n_q <= s_next3_n;
             end
         end
     end
@@ -127,9 +133,9 @@ module qv_ras #(
             logic [63:0]      a_q [0:DEPTH-1];
             logic [PTR_W-1:0] p_q;                  // the top's index
             logic [CNT_W-1:0] n_q;
-            logic [PTR_W-1:0] p0, p1;
-            logic [CNT_W-1:0] n0, n1;
-            logic [63:0]      top0, top1;
+            logic [PTR_W-1:0] p0, p1, p2;
+            logic [CNT_W-1:0] n0, n1, n2;
+            logic [63:0]      top0, top1, top2;
             wire  [PTR_W-1:0] rs_ptr = PTR_W'(i_restore_snap.ptr);
             // one operation: a push moves the top up (a full stack loses its oldest), a pop down (none on an empty one)
             function automatic logic [PTR_W+CNT_W-1:0] step(input logic [PTR_W-1:0] p, input logic [CNT_W-1:0] n,
@@ -143,6 +149,10 @@ module qv_ras #(
                 {p1, n1} = step(p0, n0, i_sp_op1);
                 top0 = (i_sp_op0 == 2'b01) ? i_sp_addr0 : a_q[p0];
                 top1 = (i_sp_op1 == 2'b01) ? i_sp_addr1 : ((i_sp_op0 == 2'b01) && (p1 == p0)) ? i_sp_addr0 : a_q[p1];
+                // (W3f) after the third: the youngest write to its index wins
+                {p2, n2} = step(p1, n1, i_sp_op2);
+                top2 = (i_sp_op2 == 2'b01) ? i_sp_addr2 : ((i_sp_op1 == 2'b01) && (p2 == p1)) ? i_sp_addr1
+                     : ((i_sp_op0 == 2'b01) && (p2 == p0)) ? i_sp_addr0 : a_q[p2];
                 o_snap0     = '0;
                 o_snap0.ptr = 3'(p0);
                 o_snap0.cnt = 4'(n0);
@@ -151,6 +161,10 @@ module qv_ras #(
                 o_snap1.ptr = 3'(p1);
                 o_snap1.cnt = 4'(n1);
                 o_snap1.top = (REPAIR > 1) ? top1 : 64'b0;
+                o_snap2     = '0;
+                o_snap2.ptr = 3'(p2);
+                o_snap2.cnt = 4'(n2);
+                o_snap2.top = (REPAIR > 1) ? top2 : 64'b0;
             end
             assign cr_top  = a_q[p_q];
             assign cr_has1 = (n_q != '0);
@@ -171,8 +185,9 @@ module qv_ras #(
                 end else begin
                     if (i_sp_op0 == 2'b01) a_q[p0] <= i_sp_addr0;
                     if (i_sp_op1 == 2'b01) a_q[p1] <= i_sp_addr1;
-                    p_q <= p1;
-                    n_q <= n1;
+                    if (i_sp_op2 == 2'b01) a_q[p2] <= i_sp_addr2;
+                    p_q <= p2;
+                    n_q <= n2;
                 end
             end
         end else begin : g_shift
@@ -180,6 +195,7 @@ module qv_ras #(
             assign cr_has1 = 1'b0;
             assign o_snap0 = '0;
             assign o_snap1 = '0;
+            assign o_snap2 = '0;
         end
     endgenerate
 endmodule

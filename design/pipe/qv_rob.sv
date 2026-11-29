@@ -67,6 +67,16 @@ module qv_rob #(
     input  qv_pkg::rob_ctrl_t                i_alloc2_ctrl = '0,
     output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_alloc_tag1,
     output logic                             o_alloc_ready2,
+    // W3f: a third (the youngest, behind the second), only with o_alloc_ready3: room for three; its tag o_alloc_tag2
+    input  logic                             i_alloc3_valid = 1'b0,
+    input  logic [63:0]                      i_alloc3_pc = 64'b0,
+    input  logic [31:0]                      i_alloc3_raw = 32'b0,
+    input  logic [4:0]                       i_alloc3_rd = 5'b0,
+    input  logic                             i_alloc3_rd_wen = 1'b0,
+    input  logic [63:0]                      i_alloc3_next_pc = 64'b0,
+    input  qv_pkg::rob_ctrl_t                i_alloc3_ctrl = '0,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_alloc_tag2,
+    output logic                             o_alloc_ready3,
 
     // complete: the fast writeback bus (ALU/BRU) and the slow ones (LSU,
     // divider); a tag only ever has one producer, so they never hit the
@@ -110,6 +120,15 @@ module qv_rob #(
     output logic [63:0]                      o_lookup4_value,
     output logic                             o_lookup5_complete,
     output logic [63:0]                      o_lookup5_value,
+    // W3f: the third dispatching uop's two sources
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_lookup6_tag = '0,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_lookup7_tag = '0,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic                             o_lookup6_complete,
+    output logic [63:0]                      o_lookup6_value,
+    output logic                             o_lookup7_complete,
+    output logic [63:0]                      o_lookup7_value,
 
     // head (commit)
     output logic                             o_head_valid,
@@ -146,6 +165,7 @@ module qv_rob #(
     // (O3) each entry's return-address-stack snapshot (qv_pkg::ras_snap_t), and the branch's at a kill
     input  qv_pkg::ras_snap_t                i_alloc_snap = '0,
     input  qv_pkg::ras_snap_t                i_alloc2_snap = '0,
+    input  qv_pkg::ras_snap_t                i_alloc3_snap = '0,
     output qv_pkg::ras_snap_t                o_kill_snap
 );
     import qv_pkg::*;
@@ -182,6 +202,12 @@ module qv_rob #(
     assign o_alloc_tag1   = QV_ROB_TAG_W'(tail1_q);
     assign o_alloc_ready2 = (tail_q - head_q) <= PTR_W'(ROB_DEPTH - 2);
     wire alloc2 = alloc && i_alloc2_valid && o_alloc_ready2;
+    // (W3f) room for three, and the third's slot
+    wire [PTR_W-1:0] tail2_q   = tail_q + PTR_W'(2);
+    wire [IDX_W-1:0] tail2_idx = tail2_q[IDX_W-1:0];
+    assign o_alloc_tag2   = QV_ROB_TAG_W'(tail2_q);
+    assign o_alloc_ready3 = (ROB_DEPTH >= 3) && ((tail_q - head_q) <= PTR_W'(ROB_DEPTH - 3));
+    wire alloc3 = alloc2 && i_alloc3_valid && o_alloc_ready3;
     wire pop   = i_commit_pop && !o_empty;
     wire [PTR_W-1:0] count = tail_q - head_q;
     assign o_head1_valid = count >= PTR_W'(2);
@@ -214,6 +240,12 @@ module qv_rob #(
     assign o_lookup4_value    = value_q[l4_idx];
     assign o_lookup5_complete = complete_q[l5_idx];
     assign o_lookup5_value    = value_q[l5_idx];
+    wire [IDX_W-1:0] l6_idx = i_lookup6_tag[IDX_W-1:0];
+    wire [IDX_W-1:0] l7_idx = i_lookup7_tag[IDX_W-1:0];
+    assign o_lookup6_complete = complete_q[l6_idx];
+    assign o_lookup6_value    = value_q[l6_idx];
+    assign o_lookup7_complete = complete_q[l7_idx];
+    assign o_lookup7_value    = value_q[l7_idx];
 
     // head
     assign o_head_valid = !o_empty;
@@ -355,6 +387,20 @@ module qv_rob #(
                     fflags_q[tail1_idx]     <= 5'b0;
                     recovered_q[tail1_idx]  <= 1'b0;
                     snap_q[tail1_idx]       <= i_alloc2_snap;
+                    if (alloc3) begin
+                        tail_q                  <= tail_q + PTR_W'(3);
+                        pc_q[tail2_idx]         <= i_alloc3_pc;
+                        raw_q[tail2_idx]        <= i_alloc3_raw;
+                        rd_q[tail2_idx]         <= i_alloc3_rd;
+                        rd_wen_q[tail2_idx]     <= i_alloc3_rd_wen;
+                        next_pc_q[tail2_idx]    <= i_alloc3_next_pc;
+                        ctrl_q[tail2_idx]       <= i_alloc3_ctrl;
+                        complete_q[tail2_idx]   <= 1'b0;
+                        mispredict_q[tail2_idx] <= 1'b0;
+                        fflags_q[tail2_idx]     <= 5'b0;
+                        recovered_q[tail2_idx]  <= 1'b0;
+                        snap_q[tail2_idx]       <= i_alloc3_snap;
+                    end
                 end
             end
             for (int i = 0; i < QV_NB; i++)

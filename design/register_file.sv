@@ -53,6 +53,11 @@ module register_file #(
     output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_C_data,
     input logic     [(l2_num_regs - 1):0]   i_read_gpr_D_sel = '0,
     output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_D_data,
+    // W3f: the third dispatching uop's sources (unconnected, they read x0)
+    input logic     [(l2_num_regs - 1):0]   i_read_gpr_E_sel = '0,
+    output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_E_data,
+    input logic     [(l2_num_regs - 1):0]   i_read_gpr_F_sel = '0,
+    output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_F_data,
 
     input logic                         i_load_gpr,
     input logic [(l2_num_regs - 1):0]   i_load_gpr_sel,
@@ -94,6 +99,8 @@ module register_file #(
     assign o_read_gpr_B_data = (i_read_gpr_B_sel == 0) ? '0 : gp_registers[i_read_gpr_B_sel];
     assign o_read_gpr_C_data = (i_read_gpr_C_sel == 0) ? '0 : gp_registers[i_read_gpr_C_sel];
     assign o_read_gpr_D_data = (i_read_gpr_D_sel == 0) ? '0 : gp_registers[i_read_gpr_D_sel];
+    assign o_read_gpr_E_data = (i_read_gpr_E_sel == 0) ? '0 : gp_registers[i_read_gpr_E_sel];
+    assign o_read_gpr_F_data = (i_read_gpr_F_sel == 0) ? '0 : gp_registers[i_read_gpr_F_sel];
 
 
     /* Write. */
