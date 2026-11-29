@@ -88,8 +88,8 @@
   },
   {
    "name": "the FP ports never serve slot 1",
-   "old": "assign o_frs1_sel    = fp_s1 ? i_uop1.rs1 : i_uop.rs1;",
-   "new": "assign o_frs1_sel    = i_uop.rs1;"
+   "old": "assign o_frs1_sel    = fp_s2 ? i_uop2.rs1 : fp_s1 ? i_uop1.rs1 : i_uop.rs1;",
+   "new": "assign o_frs1_sel    = fp_s2 ? i_uop2.rs1 : i_uop.rs1;"
   },
   {
    "name": "an intra-pair source looks ready",
