@@ -17,6 +17,10 @@
  * kill vector marks exactly the entries younger than the branch, and after a kill the tail is the entry after it.
  * Covers: a kill that brings back an older producer of a register a killed entry wrote, one in a cycle with two
  * retirements, one whose branch retires in its cycle.
+ * (W3f) With KILL3 (kill3.sby): three uops a cycle (DISPATCH_W 3; the third never a CSR op, which dispatches alone,
+ * and with two ALU ports it goes through a 2-entry station) and three retirements (the third when it is complete; a
+ * mispredicted branch is never followed in its group, so it is the last of the cycle's retirements): three claims in
+ * one cycle, three tag-matched clears, and the rebuild after them.
  */
 module kill_props (
     input logic                             clk,
@@ -25,9 +29,12 @@ module kill_props (
     input qv_pkg::uop_t                     uop_in,
     input logic                             uop1_valid,
     input qv_pkg::uop_t                     uop1_in,
+    input logic                             uop2_valid,
+    input qv_pkg::uop_t                     uop2_in,
     input qv_pkg::wb_t                      wb_in,
     input logic                             pop_in,
     input logic                             pop2_in,
+    input logic                             pop3_in,
     input logic                             kill_in,
     input logic [qv_pkg::QV_ROB_TAG_W-1:0]  kill_tag
 );
@@ -37,6 +44,11 @@ module kill_props (
     end
     import qv_pkg::*;
     localparam int ROB_DEPTH = 4;
+`ifdef KILL3
+    localparam int DW = 3, RSD = 2;
+`else
+    localparam int DW = 2, RSD = 0;
+`endif
     localparam int IDX_W = $clog2(ROB_DEPTH);
     localparam int PTR_W = IDX_W + 1;
 
@@ -54,9 +66,19 @@ module kill_props (
     endfunction
     wire uop_t uop  = shape(uop_in, 1'b0);
     wire uop_t uop1 = shape(uop1_in, 1'b1);
+    wire uop_t uop2 = shape(uop2_in, 1'b1);
 
     // ---- the DUT ----
-    logic                    issue, issue2;
+    logic                    issue, issue2, issue3;
+    logic                    alloc3_valid, alloc3_rd_wen, alloc_ready3, head2_valid;
+    logic [63:0]             alloc3_pc, alloc3_next_pc;
+    logic [31:0]             alloc3_raw;
+    logic [4:0]              alloc3_rd;
+    rob_ctrl_t               alloc3_ctrl, head2_ctrl;
+    logic [QV_ROB_TAG_W-1:0] alloc_tag2, l6_tag, l7_tag, head2_tag;
+    logic                    l6_complete, l7_complete;
+    logic [63:0]             l6_value, l7_value;
+    rob_entry_t              head2_entry;
     logic                    alloc_valid, alloc_rd_wen, alloc_ready, rob_empty;
     logic                    alloc2_valid, alloc2_rd_wen, alloc_ready2;
     logic [63:0]             alloc_pc, alloc_next_pc, alloc2_pc, alloc2_next_pc;
@@ -77,6 +99,7 @@ module kill_props (
     wire kill = kill_in && !rst;
     wire pop  = pop_in && !rst;
     wire pop2 = pop && pop2_in;
+    wire pop3 = pop2 && pop3_in;
     wb_t wb;                                     // a completion only: no value (the tables do not depend on one)
     always_comb begin
         wb       = '0;
@@ -84,7 +107,7 @@ module kill_props (
         wb.tag   = wb_in.tag;
     end
 
-    qv_issue #(.CSR_LATE(1'b1), .RS_DEPTH(0), .DISPATCH_W(2), .ALU_PORTS(2)) issue0 (
+    qv_issue #(.CSR_LATE(1'b1), .RS_DEPTH(RSD), .DISPATCH_W(DW), .ALU_PORTS(2)) issue0 (
         .clk(clk), .rst(rst), .i_flush(1'b0), .i_kill_vec(kill_vec),
         .i_kill(kill), .i_surv_live(surv_live), .i_surv_tag(surv_tag), .i_surv_rd(surv_rd),
         .i_surv_int(surv_int), .i_surv_fp(surv_fp), .i_surv_csr(surv_csr),
@@ -113,7 +136,16 @@ module kill_props (
         .o_alloc2_rd_wen(alloc2_rd_wen), .o_alloc2_next_pc(alloc2_next_pc), .o_alloc2_ctrl(alloc2_ctrl),
         .i_alloc_tag1(alloc_tag1), .i_alloc_ready2(alloc_ready2),
         .o_src0_a(), .o_src0_b(), .o_src1_a(), .o_src1_b(),
-        .o_alu1_req(), .i_wbp('0)
+        .o_alu1_req(), .i_wbp('0),
+        .i_uop2_valid(uop2_valid && !kill), .i_uop2(uop2), .o_issue3(issue3),
+        .o_rs1c_sel(), .o_rs2c_sel(), .i_rs1c_data(64'b0), .i_rs2c_data(64'b0),
+        .o_lookup6_tag(l6_tag), .i_lookup6_complete(l6_complete), .i_lookup6_value(l6_value),
+        .o_lookup7_tag(l7_tag), .i_lookup7_complete(l7_complete), .i_lookup7_value(l7_value),
+        .o_alloc3_valid(alloc3_valid), .o_alloc3_pc(alloc3_pc), .o_alloc3_raw(alloc3_raw), .o_alloc3_rd(alloc3_rd),
+        .o_alloc3_rd_wen(alloc3_rd_wen), .o_alloc3_next_pc(alloc3_next_pc), .o_alloc3_ctrl(alloc3_ctrl),
+        .i_alloc_tag2(alloc_tag2), .i_alloc_ready3(alloc_ready3), .o_src2_a(), .o_src2_b(),
+        .i_commit3_valid(pop3), .i_commit3_rd(head2_entry.rd), .i_commit3_rd_wen(head2_entry.rd_wen),
+        .i_commit3_rd_fp(head2_ctrl.rd_fp), .i_commit3_tag(head2_tag)
     );
 
     qv_rob #(.ROB_DEPTH(ROB_DEPTH)) rob0 (
@@ -139,7 +171,14 @@ module kill_props (
         .i_kill(kill), .i_kill_tag(kill_tag), .o_kill_vec(kill_vec),
         .o_surv_live(surv_live), .o_surv_tag(surv_tag), .o_surv_rd(surv_rd),
         .o_surv_int(surv_int), .o_surv_fp(surv_fp), .o_surv_csr(surv_csr),
-        .o_kill_snap(kill_snap)
+        .o_kill_snap(kill_snap),
+        .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
+        .i_alloc3_valid(alloc3_valid), .i_alloc3_pc(alloc3_pc), .i_alloc3_raw(alloc3_raw), .i_alloc3_rd(alloc3_rd),
+        .i_alloc3_rd_wen(alloc3_rd_wen), .i_alloc3_next_pc(alloc3_next_pc), .i_alloc3_ctrl(alloc3_ctrl),
+        .i_lookup6_tag(l6_tag), .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
+        .i_lookup7_tag(l7_tag), .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
+        .o_head2_valid(head2_valid), .o_head2_entry(head2_entry), .o_head2_tag(head2_tag),
+        .o_head2_ctrl(head2_ctrl), .i_commit_pop3(pop3)
     );
 
     // ---- the contract ----
@@ -152,10 +191,14 @@ module kill_props (
         return ((g >> PTR_W) == '0) && (PTR_W'(p - h) < count);
     endfunction
     wire [PTR_W-1:0] koff = PTR_W'(kill_tag[PTR_W-1:0] - h);        // the branch's distance from the head
-    wire [1:0]       npop = {1'b0, pop} + {1'b0, pop2};
+    wire [1:0]       npop = {1'b0, pop} + {1'b0, pop2} + {1'b0, pop3};
     always @* if (!rst) begin
         if (pop)  assume (head_valid && head_entry.complete);
         if (pop2) assume (head1_valid && head1_entry.complete);
+        if (pop3) assume (head2_valid && head2_entry.complete);
+`ifndef KILL3
+        assume (!uop2_valid && !pop3_in);
+`endif
         if (wb.valid) begin
             assume (live(wb.tag) && !rob0.complete_q[wb.tag[IDX_W-1:0]] && !wb.mispredict);
             if (kill) assume (!kill_vec[wb.tag]);
@@ -164,6 +207,7 @@ module kill_props (
             assume (live(kill_tag));
             assume ({1'b0, koff} + 3'd1 >= {1'b0, npop});            // never below this cycle's last retirement
             if (pop2) assume (koff != '0);                            // a mispredicted head retires alone
+            if (pop3) assume (koff != PTR_W'(1));                     // ... and the second of a group is the last
         end
     end
 
@@ -228,5 +272,12 @@ module kill_props (
         cover (kill && pop2);
         cover (kill && pop && koff == '0);
         cover (kill && kill_vec != '0 && count == 3'd4);
+`ifdef KILL3
+        cover (alloc3_valid);                                         // three claims in one cycle
+        // (a ROB of 4 never retires three and allocates three in one cycle: 3 held and room for 3 exclude each other)
+        cover (pop && alloc3_valid);                                  // a clear and three claims
+        cover (pop3 && alloc_valid);                                  // three clears and a claim
+        cover (kill && pop3);                                         // a rebuild after three retirements
+`endif
     end
 endmodule

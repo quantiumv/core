@@ -80,7 +80,7 @@ run_task() {
     [ "$r" == "PASS" ] || fail=1
 }
 
-for unit in fetch lsu dbg ptw sb fpu rs rs2 kill ras align2 align3 gh dc; do
+for unit in fetch lsu dbg ptw sb fpu rs rs2 rs3 kill kill3 ras align2 align3 gh dc; do
     for task in prove bmc cover; do run_task $unit $task; done
 done
 # (O8b) the window aligner's fetch
@@ -328,6 +328,15 @@ EOF
     multi_mutant align3_after_taken     align3.sby qv_align2 's/if (THREE \&\& o_push1_valid \&\& !o_redirect_valid \&\& cur < wend/if (THREE \&\& o_push1_valid \&\& cur < wend/'
     multi_mutant align3_no_stash        align3.sby qv_align2 's/^                if (s2.stash) begin/                if (1'"'"'b0) begin/'
     multi_mutant align3_conf2_jump      align3.sby qv_align2 "s/cur = conf2_1 ? 4'd8 : 4'd4;/cur = 4'd4;/"
+    # (W3f) the station's third push (rs3.sby) and the producer tables at three dispatches (kill3.sby)
+    multi_mutant rs3_k3_ignores_push2    rs3.sby qv_rs 's/k3  = j + (i_push ? 1 : 0) + (i_push2 ? 1 : 0);/k3  = j + (i_push ? 1 : 0);/'
+    multi_mutant rs3_push3_lost          rs3.sby qv_rs "s/n_v\[k3\] = 1'b1;/n_v[k3] = 1'b0;/"
+    multi_mutant rs3_push3_unwoken       rs3.sby qv_rs 's/z\.a = qv_opnd_wake(z\.a, bus);/z.a = z.a;/'
+    multi_mutant rs3_room3               rs3.sby qv_rs 's/!v_q\[(DEPTH > 2) ? DEPTH - 3 : 0\];/!v_q[(DEPTH > 2) ? DEPTH - 2 : 0];/'
+    multi_mutant kill3_claim3_tag        kill3.sby qv_issue 's/ prod_tag_q\[i_uop2.rd\]  <= i_alloc_tag2;/ prod_tag_q[i_uop2.rd]  <= i_alloc_tag1;/'
+    multi_mutant kill3_fclaim3_tag       kill3.sby qv_issue 's/fprod_tag_q\[i_uop2.rd\]  <= i_alloc_tag2;/fprod_tag_q[i_uop2.rd]  <= i_alloc_tag;/'
+    multi_mutant kill3_clear3_lost       kill3.sby qv_issue "s/ prod_busy_q\[i_commit3_rd\] <= 1'b0;/ prod_busy_q[i_commit3_rd] <= prod_busy_q[i_commit3_rd];/"
+    multi_mutant kill3_pop3_head         kill3.sby qv_rob "s/ + PTR_W'(pop2) + PTR_W'(pop3);/ + PTR_W'(pop2);/"
     # (O8a) the global history
     multi_mutant gh_restore_pred        gh.sby     qv_gshare "s/h_q <= i_restore_cond ? shift(i_restore_h, !i_restore_pred) : i_restore_h;/h_q <= i_restore_cond ? shift(i_restore_h, i_restore_pred) : i_restore_h;/"
     multi_mutant gh_restore_jump        gh.sby     qv_gshare "s/h_q <= i_restore_cond ? shift(i_restore_h, !i_restore_pred) : i_restore_h;/h_q <= shift(i_restore_h, !i_restore_pred);/"

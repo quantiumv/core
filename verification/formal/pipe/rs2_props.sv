@@ -9,6 +9,9 @@
  * On top of rs_props: port 1's request is an entry the station holds, never a multiply, never a tag another port
  * sends, and T on port 1 carries its own fields and its operands' delivered values; once a ready plain ALU T can go,
  * port 0 or port 1 takes it or an entry older than T; o_room2 follows the set.
+ * (W3f) With RS3 (rs3.sby, DEPTH 3) a third push a cycle as well (issue's slot 2: never a divide or an FP divide/square
+ * root either), behind whatever the first two push, with room for what is pushed; everything above holds with it, T may
+ * be the third, and o_room3 follows the set.
  *
  * (rs_props.sv's own text follows.)
  * rs_props -- SymbiYosys properties for design/pipe/qv_rs.sv, the reservation station (DEPTH 2 here, the formal
@@ -43,6 +46,8 @@ module rs2_props (
     input qv_pkg::rs_entry_t                push_e,
     input logic                             push2,
     input qv_pkg::rs_entry_t                push2_e,
+    input logic                             push3,
+    input qv_pkg::rs_entry_t                push3_e,
     input qv_pkg::wb_t                      wbp,
     input qv_pkg::wb_t                      wb,
     input qv_pkg::wb_t                      wbl,
@@ -59,11 +64,15 @@ module rs2_props (
         $error("%m: built with qv_pkg::QV_ROB_DEPTH %0d: pin -D QV_ROB_MAX=8", qv_pkg::QV_ROB_DEPTH);
     end
     import qv_pkg::*;
+`ifdef RS3
+    localparam int DEPTH = 3;
+`else
     localparam int DEPTH = 2;
+`endif
     localparam int TW    = QV_ROB_TAG_W;
     localparam int NT    = 1 << TW;
 
-    logic     room, room2, has_div, has_fds, sel_ab, sel_div, sel_fpu, sel_p1;
+    logic     room, room2, room3, has_div, has_fds, sel_ab, sel_div, sel_fpu, sel_p1;
     fu_req_t  alu_req, bru_req, div_req, alu1_req;
     fpu_req_t fpu_req;
 
@@ -71,6 +80,7 @@ module rs2_props (
         .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kv),
         .i_push(push), .i_push_e(push_e), .o_room(room), .o_has_div(has_div), .o_has_fds(has_fds),
         .i_push2(push2), .i_push2_e(push2_e), .o_room2(room2),
+        .i_push3(push3), .i_push3_e(push3_e), .o_room3(room3),
         .i_wb(wb), .i_wbp(wbp), .i_wbl(wbl), .i_wbd(wbd), .i_wbf(wbf), .i_wbc(wbc),
         .i_div_free(div_free), .i_fpu_ds_free(ds_free),
         .o_sel_ab(sel_ab), .o_sel_div(sel_div), .o_sel_fpu(sel_fpu),
@@ -154,7 +164,10 @@ module rs2_props (
         end
     end
 
-    rs_opnd_t pa, pb, pc, qa, qb, qc;
+    rs_opnd_t pa, pb, pc, qa, qb, qc, ra, rb, rc;
+    assign ra = push3_e.a;
+    assign rb = push3_e.b;
+    assign rc = push3_e.c;
     assign pa = push_e.a;
     assign pb = push_e.b;
     assign pc = push_e.c;
@@ -167,11 +180,13 @@ module rs2_props (
         if (rst || flush) begin
             inset <= '0; older <= '0; tr_v <= 1'b0;
         end else begin
-            inset <= (inset & ~gone & ~kv) | (push ? (NT'(1) << push_e.tag) : '0) | (push2 ? (NT'(1) << push2_e.tag) : '0);
+            inset <= (inset & ~gone & ~kv) | (push ? (NT'(1) << push_e.tag) : '0) | (push2 ? (NT'(1) << push2_e.tag) : '0)
+                     | (push3 ? (NT'(1) << push3_e.tag) : '0);
             older <= older & ~gone & ~kv;
             if (tr_v && (gone[T] || kv[T])) tr_v <= 1'b0;
             if (push) kind_of[push_e.tag] <= 3'(push_e.kind);
             if (push2) kind_of[push2_e.tag] <= 3'(push2_e.kind);
+            if (push3) kind_of[push3_e.tag] <= 3'(push3_e.kind);
             // T's operands take their first delivery
             if (tr_v) begin
                 for (int k = 0; k < 3; k++)
@@ -196,6 +211,15 @@ module rs2_props (
                 dl[1] <= !qb.rdy && deliv(qb, wb, wbl, wbd, wbf, wbc); dv[1] <= deliv_v(qb, wb, wbl, wbd, wbf, wbc);
                 dl[2] <= !qc.rdy && deliv(qc, wb, wbl, wbd, wbf, wbc); dv[2] <= deliv_v(qc, wb, wbl, wbd, wbf, wbc);
             end
+            // (W3f) T as the third push: everything held, and the first two pushes of this cycle, are older
+            if (push3 && push3_e.tag == T) begin
+                tr_v  <= 1'b1;
+                tr_e  <= push3_e;
+                older <= (inset & ~gone) | (push ? (NT'(1) << push_e.tag) : '0) | (push2 ? (NT'(1) << push2_e.tag) : '0);
+                dl[0] <= !ra.rdy && deliv(ra, wb, wbl, wbd, wbf, wbc); dv[0] <= deliv_v(ra, wb, wbl, wbd, wbf, wbc);
+                dl[1] <= !rb.rdy && deliv(rb, wb, wbl, wbd, wbf, wbc); dv[1] <= deliv_v(rb, wb, wbl, wbd, wbf, wbc);
+                dl[2] <= !rc.rdy && deliv(rc, wb, wbl, wbd, wbf, wbc); dv[2] <= deliv_v(rc, wb, wbl, wbd, wbf, wbc);
+            end
         end
     end
 
@@ -218,6 +242,17 @@ module rs2_props (
             assume (!(push && push2_e.tag == push_e.tag));
             assume (push2_e.kind == QV_RS_ALU || push2_e.kind == QV_RS_BRU || push2_e.kind == QV_RS_FPU);
         end
+`ifdef RS3
+        if (push3) begin
+            assume ((push && push2) ? room3 : (push || push2) ? room2 : room);
+            assume (!flush);
+            assume (!inset[push3_e.tag]);
+            assume (!(push && push3_e.tag == push_e.tag) && !(push2 && push3_e.tag == push2_e.tag));
+            assume (push3_e.kind == QV_RS_ALU || push3_e.kind == QV_RS_BRU || push3_e.kind == QV_RS_FPU);
+        end
+`else
+        assume (!push3);
+`endif
         // port 1's bus is one more producer
         if (wbp.valid && wb.valid)  assume (wbp.tag != wb.tag);
         if (wbp.valid && wbl.valid) assume (wbp.tag != wbl.tag);
@@ -236,7 +271,7 @@ module rs2_props (
         if (wbd.valid && wbc.valid) assume (wbd.tag != wbc.tag);
         if (wbf.valid && wbc.valid) assume (wbf.tag != wbc.tag);
         // (O3) a kill: no push and no flush in its cycle, and the killed are the youngest
-        if (kv != '0) assume (!push && !push2 && !flush);
+        if (kv != '0) assume (!push && !push2 && !push3 && !flush);
         if (tr_v && (kv & older) != '0) assume (kv[T]);
     end
 
@@ -263,6 +298,9 @@ module rs2_props (
                 if (fpu_req.valid) assert (alu1_req.tag != fpu_req.tag);
             end
             assert (room2 == (n_in <= DEPTH - 2));
+`ifdef RS3
+            assert (room3 == (n_in <= DEPTH - 3));
+`endif
             // exactly once: a request is an entry the station holds, and one tag goes to one port
             if (issue_ab)      assert (inset[ab_tag]);
             if (div_req.valid) assert (inset[div_req.tag]);
@@ -393,6 +431,11 @@ module rs2_props (
             cover (alu1_req.valid && alu1_req.tag == T && older != '0);              // T on port 1 past an older one
             cover (sel_ab && sel_p1);                                             // both ALU ports in one cycle
             cover (push && push2);                                                // two pushes in one cycle
+`ifdef RS3
+            cover (push && push2 && push3);                                       // three
+            cover (push3 && push3_e.tag == T && push && push2 && !ra.rdy);        // T third, waiting
+            cover (push3 && !push2 && push3_e.tag == T);                          // T third behind one push
+`endif
             cover (push2 && push2_e.tag == T && push && !qa.rdy && dl[0] == 1'b0); // T second, waiting
         end
     end
