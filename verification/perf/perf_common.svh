@@ -110,6 +110,10 @@
         .e1_in_bus(pe1_in_bus), .e1_early_ld(pe1_eld), .e1_early_st(pe1_est), .e1_handoff(pe1_hand), \
         .mem_pair(CORE.issue_fire2 && CORE.issue0.mem_pair), \
         .e_both(pe1_busy && ((CORE.lsu0.state_q == 2'd1) || (CORE.lsu0.state_q == 2'd2))), \
+        .alloc3_valid(CORE.alloc3_valid), .alloc_tag2(CORE.alloc_tag2), .iq_pop3(CORE.iq_pop3), \
+        .iq_push2(CORE.p2_valid), \
+        .held3_rob(CORE.uop2_valid && CORE.issue_fire2 && !CORE.issue_fire3 && !CORE.alloc_ready3), \
+        .held3_rule(CORE.uop2_valid && CORE.issue_fire2 && !CORE.issue_fire3 && CORE.alloc_ready3), \
         .instr_retired3(CORE.c_instr_retired3), .mispredict3(CORE.commit_pop3 && CORE.head2_entry.mispredict), \
         .commit3(CORE.commit_pop3), .head2_pc(CORE.head2_entry.pc), .head2_raw(CORE.head2_entry.raw), \
         .head2_tag(CORE.head2_tag), .head2_mispredict(CORE.head2_entry.mispredict), \

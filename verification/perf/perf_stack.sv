@@ -203,6 +203,14 @@ module perf_stack #(
     input logic             e1_handoff = 1'b0,
     input logic             mem_pair = 1'b0,
     input logic             e_both = 1'b0,
+    // (W3f) the third dispatch slot (DISPATCH_W 3): its ROB allocation, the IQ's third pop and push, and why a third
+    // uop decode holds did not go with the first two (the ROB had room for two only, or a group rule)
+    input logic             alloc3_valid = 1'b0,
+    input logic [TAG_W-1:0] alloc_tag2 = '0,
+    input logic             iq_pop3 = 1'b0,
+    input logic             iq_push2 = 1'b0,
+    input logic             held3_rob = 1'b0,
+    input logic             held3_rule = 1'b0,
     // (W3e) the three-wide commit (COMMIT_W 3): the third retirement (commit channel 2) as the second's above, its
     // minstret pulse and redirect, and why it did not happen (the s2 classes, on the PERF_OX line); plain2: the second
     // retires and may be followed (0 below COMMIT_W 3, as plain1 is at COMMIT_W 1)
@@ -269,6 +277,8 @@ module perf_stack #(
     longint unsigned c_sb_beats, c_sb_b2b;      // (W3a) side counters, in no class
     longint unsigned c_fb_resp, c_fb_pairs;     // (W3b) fetch answers into the buffer, and those that filled two entries
     longint unsigned c_mem_pairs, c_e1_ops, c_e_both;   // (W3c) memory pairs, ops engine 1 took, both engines busy
+    longint unsigned c_disp3, c_push3, c_held3_rob, c_held3_rule;   // (W3f) groups of three dispatched and pushed; a
+                                                                   // third held by the ROB's room or by a group rule
     longint unsigned xr_cycle [0:(1<<TAG_W)-1];
     logic            dc_refill_q, ic_refill_q;
     src_e   shadow_q;                // the source of the redirect whose refill shadow is running
@@ -315,13 +325,14 @@ module perf_stack #(
     int              iqm_rd, iqm_n;
     longint unsigned fbm_push [0:FB_MIRROR-1];       // the fetch buffer's entries: when each arrived
     int              fbm_rd, fbm_n;
-    longint unsigned dq_push [0:1], dq_pop [0:1], dq_fr [0:1];   // the uops decode holds (one, or two at two-wide)
-    bit              dq_ared [0:1];
+    longint unsigned dq_push [0:2], dq_pop [0:2], dq_fr [0:2];   // the uops decode holds (one to three)
+    bit              dq_ared [0:2];
     int              dq_n;
     longint unsigned t_push [0:(1<<TAG_W)-1], t_pop [0:(1<<TAG_W)-1], t_disp [0:(1<<TAG_W)-1];
     longint unsigned t_acc [0:(1<<TAG_W)-1], t_go [0:(1<<TAG_W)-1], t_cmpl [0:(1<<TAG_W)-1];
     longint unsigned t_iss [0:(1<<TAG_W)-1], t_fr [0:(1<<TAG_W)-1];
-    bit              t_early [0:(1<<TAG_W)-1], t_ared [0:(1<<TAG_W)-1], t_ds [0:(1<<TAG_W)-1], t_dcm [0:(1<<TAG_W)-1];
+    bit              t_early [0:(1<<TAG_W)-1], t_ared [0:(1<<TAG_W)-1], t_dcm [0:(1<<TAG_W)-1];
+    bit [1:0]        t_ds [0:(1<<TAG_W)-1];
     initial begin iqm_rd = 0; iqm_n = 0; fbm_rd = 0; fbm_n = 0; dq_n = 0; end
 
     task automatic ilp_line(input logic [63:0] pc, input logic [31:0] raw, input logic [TAG_W-1:0] t, input bit trp,
@@ -363,11 +374,16 @@ module perf_stack #(
         // dispatch takes the uops decode holds, the older first (before this cycle's pops refill them)
         if (alloc_valid)  ilp_disp(alloc_tag, 0, 0);
         if (alloc2_valid) ilp_disp(alloc_tag1, 1, 1);
-        if (alloc2_valid) begin
-            dq_n = 0;
-        end else if (alloc_valid) begin
-            dq_push[0] = dq_push[1]; dq_pop[0] = dq_pop[1]; dq_fr[0] = dq_fr[1]; dq_ared[0] = dq_ared[1];
-            dq_n = (dq_n > 0) ? dq_n - 1 : 0;
+        if (alloc3_valid) ilp_disp(alloc_tag2, 2, 2);
+        // what is left moves down by the number dispatched (qv_decode2)
+        begin
+            int nd;
+            nd = int'(alloc_valid) + int'(alloc2_valid) + int'(alloc3_valid);
+            for (int k = 0; k + nd < 3; k++) begin
+                dq_push[k] = dq_push[k + nd]; dq_pop[k] = dq_pop[k + nd]; dq_fr[k] = dq_fr[k + nd];
+                dq_ared[k] = dq_ared[k + nd];
+            end
+            dq_n = (dq_n > nd) ? dq_n - nd : 0;
         end
         if (lsu_acc) begin t_acc[lsu_acc_tag] = cycle_q; t_iss[lsu_acc_tag] = cycle_q; end
         if (lsu_go)  begin t_go[lsu_go_tag] = cycle_q; t_early[lsu_go_tag] = lsu_go_early; end
@@ -394,10 +410,12 @@ module perf_stack #(
             iqm_n = 0;
             dq_n = 0;
         end else begin
-            if (iq_pop && iqm_n > 0 && dq_n < 2) ilp_pop();
-            if (iq_pop2 && iqm_n > 0 && dq_n < 2) ilp_pop();
+            if (iq_pop && iqm_n > 0 && dq_n < 3) ilp_pop();
+            if (iq_pop2 && iqm_n > 0 && dq_n < 3) ilp_pop();
+            if (iq_pop3 && iqm_n > 0 && dq_n < 3) ilp_pop();
             if (iq_push0) ilp_push();
             if (iq_push1) ilp_push();
+            if (iq_push2) ilp_push();
             // an align redirect follows the last instruction pushed (in this cycle or before)
             if (fe_redirect && iqm_n > 0) iqm_ared[(iqm_rd + iqm_n - 1) % IQ_MIRROR] = 1;
             else if (fe_redirect && (iq_pop || alloc_valid) && dq_n > 0) dq_ared[dq_n - 1] = 1;
@@ -450,6 +468,7 @@ module perf_stack #(
             c_sb_beats <= 0; c_sb_b2b <= 0;
             c_fb_resp <= 0; c_fb_pairs <= 0;
             c_mem_pairs <= 0; c_e1_ops <= 0; c_e_both <= 0;
+            c_disp3 <= 0; c_push3 <= 0; c_held3_rob <= 0; c_held3_rule <= 0;
             dc_refill_q <= 1'b0; ic_refill_q <= 1'b0;
             shadow_q <= SRC_NONE;
             shadow_kind_q <= 0;
@@ -578,6 +597,10 @@ module perf_stack #(
                 if (mem_pair) c_mem_pairs <= c_mem_pairs + 1;
                 if (e1_acc)   c_e1_ops    <= c_e1_ops + 1;
                 if (e_both)   c_e_both    <= c_e_both + 1;
+                if (alloc3_valid) c_disp3      <= c_disp3 + 1;
+                if (iq_push2)     c_push3      <= c_push3 + 1;
+                if (held3_rob)    c_held3_rob  <= c_held3_rob + 1;
+                if (held3_rule)   c_held3_rule <= c_held3_rule + 1;
 
                 if (flush) begin
                     if ((commit && head_mispredict) || (commit2 && head1_mispredict) || (commit3 && head2_mispredict))
@@ -700,8 +723,9 @@ module perf_stack #(
                  c_s2_rule_head, c_s2_rule_pair, c_dc_miss, c_dc_cyc, c_ic_miss, c_ic_cyc,
                  c_xr_n, c_xr_killed, c_xr_head, c_xr_save, c_mp_commit, c_ear_mp_x,
                  c_rob_occ, c_rob_max, c_rs_occ, c_rs_max, c_rob_one, c_is_lsq);
-        $display("PERF_W3: sb_beats=%0d sb_b2b=%0d fb_resp=%0d fb_pairs=%0d mem_pairs=%0d e1_ops=%0d e_both=%0d",
-                 c_sb_beats, c_sb_b2b, c_fb_resp, c_fb_pairs, c_mem_pairs, c_e1_ops, c_e_both);
+        $display("PERF_W3: sb_beats=%0d sb_b2b=%0d fb_resp=%0d fb_pairs=%0d mem_pairs=%0d e1_ops=%0d e_both=%0d disp3=%0d push3=%0d held3_rob=%0d held3_rule=%0d",
+                 c_sb_beats, c_sb_b2b, c_fb_resp, c_fb_pairs, c_mem_pairs, c_e1_ops, c_e_both,
+                 c_disp3, c_push3, c_held3_rob, c_held3_rule);
         if (c_s1_retire + c_s1_idle + c_s1_none + c_s1_wait_lsu + c_s1_wait_div + c_s1_wait_fpu + c_s1_wait_alu
                 + c_s1_rule_head + c_s1_rule_pair != c_window)
             $display("PERF_STACK_WARN: the second slot's classes do not add up to the window");
