@@ -80,7 +80,7 @@ run_task() {
     [ "$r" == "PASS" ] || fail=1
 }
 
-for unit in fetch lsu dbg ptw sb fpu rs rs2 kill ras align2 gh dc; do
+for unit in fetch lsu dbg ptw sb fpu rs rs2 kill ras align2 align3 gh dc; do
     for task in prove bmc cover; do run_task $unit $task; done
 done
 # (O8b) the window aligner's fetch
@@ -322,6 +322,12 @@ EOF
     multi_mutant align2_cross_half      align2.sby qv_align2 "s/raw = {hw8(d0, d1, p + 3'd1), h};/raw = {hw8(d0, d1, p), h};/"
     multi_mutant align2_pop2_early      align2.sby qv_align2 "s/assign o_buf_pop2 = go \&\& (cur == 4'd8) \&\& !o_redirect_valid;/assign o_buf_pop2 = go \&\& (cur >= 4'd4) \&\& !o_redirect_valid;/"
     multi_mutant align2_mid_lost        align2.sby qv_align2 "s/mid_q  <= (cur < 4'd4) || (cur > 4'd4 \&\& cur < 4'd8);/mid_q  <= (cur < 4'd4);/"
+    # (W3f) the third slot (align3.sby)
+    multi_mutant align3_no_hint8        align3.sby qv_align2 's/if (THREE \&\& !o_redirect_valid \&\& !conf0_1/if (1'"'"'b0 \&\& !o_redirect_valid \&\& !conf0_1/'
+    multi_mutant align3_hint8_tgt       align3.sby qv_align2 "s/o_redirect_pc    = base + 64'd16;/o_redirect_pc    = base + 64'd8;/"
+    multi_mutant align3_after_taken     align3.sby qv_align2 's/if (THREE \&\& o_push1_valid \&\& !o_redirect_valid \&\& cur < wend/if (THREE \&\& o_push1_valid \&\& cur < wend/'
+    multi_mutant align3_no_stash        align3.sby qv_align2 's/^                if (s2.stash) begin/                if (1'"'"'b0) begin/'
+    multi_mutant align3_conf2_jump      align3.sby qv_align2 "s/cur = conf2_1 ? 4'd8 : 4'd4;/cur = 4'd4;/"
     # (O8a) the global history
     multi_mutant gh_restore_pred        gh.sby     qv_gshare "s/h_q <= i_restore_cond ? shift(i_restore_h, !i_restore_pred) : i_restore_h;/h_q <= i_restore_cond ? shift(i_restore_h, i_restore_pred) : i_restore_h;/"
     multi_mutant gh_restore_jump        gh.sby     qv_gshare "s/h_q <= i_restore_cond ? shift(i_restore_h, !i_restore_pred) : i_restore_h;/h_q <= shift(i_restore_h, !i_restore_pred);/"

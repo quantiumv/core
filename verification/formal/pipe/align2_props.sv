@@ -25,6 +25,9 @@
  *   - a kept crossing first half is always the last halfword of its dword; both entries are used up in one cycle only
  *     by a confirmed hint in the second (two instructions from halfword 3 or before end by 7); two entries are popped only when there
  *     are two.
+ * (W3f) With A2_THREE (align3.sby) the aligner has its third slot: the third instruction is checked as the second is, and
+ * three can use up both entries with the second's hint unconfirmed, which must then send fetch back (to the dword after
+ * the window: the stream lemmas check where).
  */
 `ifndef FBD
 `define FBD 2
@@ -43,6 +46,7 @@ module align2_props (
     input logic [6:0]  fill_htgt7,
     input logic        push_ready,
     input logic        push_ready1,
+    input logic        push_ready3,
     input logic [3:0]  bk, bt, bk1, bt1,
     input logic        pk, pt,
     input logic [6:0]  ras_top7,
@@ -54,6 +58,11 @@ module align2_props (
     end
     import qv_pkg::*;
     localparam int FBD = `FBD;
+`ifdef A2_THREE
+    localparam bit THREE = 1'b1;
+`else
+    localparam bit THREE = 1'b0;
+`endif
     localparam int PW  = $clog2(FBD);
 
     // the redirect, hint and return targets are in the first 128 bytes (even): the aligner's arithmetic is the same at
@@ -99,11 +108,11 @@ module align2_props (
     reg [63:0]   npc = 64'b0;      // where the next fill comes from
     wire [PW-1:0] rd1 = rd + PW'(1);
 
-    logic        pop, pop2, push0, push1, redir;
+    logic        pop, pop2, push0, push1, push2, redir;
     logic [63:0] redir_pc;
-    fe_instr_t   d0, d1;
+    fe_instr_t   d0, d1, d2;
 
-    qv_align2 #(.ONE_OK(1'b1)) dut (
+    qv_align2 #(.ONE_OK(1'b1), .THREE(THREE)) dut (
         .clk(clk), .rst(rst), .i_flush(flush),
         .i_buf_valid(cnt != '0), .i_buf_pc(f_pc[rd]), .i_buf_data(f_err[rd] ? f_junk[rd] : M(f_pc[rd])), .i_buf_err(f_err[rd]),
         .i_buf_hint(f_hint[rd]), .i_buf_hoff(f_hoff[rd]), .i_buf_hx(f_hx[rd]), .i_buf_htgt(f_htgt[rd]),
@@ -115,9 +124,10 @@ module align2_props (
         .o_bht_base(), .o_bht_base1(), .o_bht_ppc(),
         .i_bht_known(bk), .i_bht_taken(bt), .i_bht_known1(bk1), .i_bht_taken1(bt1),
         .i_bht_pknown(pk), .i_bht_ptaken(pt),
-        .o_ras_op0(), .o_ras_addr0(), .o_ras_op1(), .o_ras_addr1(),
+        .o_ras_op0(), .o_ras_addr0(), .o_ras_op1(), .o_ras_addr1(), .o_ras_op2(), .o_ras_addr2(),
         .o_push0_valid(push0), .o_push0_data(d0), .o_push1_valid(push1), .o_push1_data(d1),
         .i_push_ready(push_ready), .i_push_ready1(push_ready1),
+        .o_push2_valid(push2), .o_push2_data(d2), .i_push_ready3(push_ready3),
         .o_redirect_valid(redir), .o_redirect_pc(redir_pc)
     );
 
@@ -155,6 +165,7 @@ module align2_props (
     reg        alive = 1'b1;          // no fault marker went out since the last flush
     reg [63:0] exp_pc = 64'b0;        // where the program continues
     wire [63:0] e1 = after_ins(d0);
+    wire [63:0] e2 = after_ins(d1);
     always @(posedge clk) begin
         init <= 1'b0;
         if (rst) begin
@@ -165,6 +176,7 @@ module align2_props (
             exp_pc <= flush_pc;
         end else if (push0) begin
             if (d0.xcpt)    alive  <= 1'b0;
+            else if (push2) exp_pc <= after_ins(d2);
             else if (push1) exp_pc <= after_ins(d1);
             else            exp_pc <= e1;
         end
@@ -175,8 +187,9 @@ module align2_props (
         if (init) assume (rst);
         // the BTB's promise: its branch is at or after the first halfword of the entry it steers
         if (fill_hint) assume (fill_hoff >= npc[2:1]);
-        // room for two is room for one
+        // room for two is room for one, room for three room for two
         if (push_ready) assume (push_ready1);
+        if (push_ready3) assume (push_ready);
     end
 
     // ---------------- properties ----------------
@@ -198,10 +211,18 @@ module align2_props (
                 assert (d1.rvc == (HW(e1)[1:0] != 2'b11));
             end
             if (push1) assert (push0);
+            if (alive && push0 && push1 && push2) begin
+                assert (!d2.xcpt);
+                assert (!d1.pred_taken);
+                assert (d2.pc == e2);
+                assert (d2.raw == insn_at(e2));
+                assert (d2.rvc == (HW(e2)[1:0] != 2'b11));
+            end
+            if (push2) assert (push1);
             // a predicted-taken redirect goes where the stream continues
             if (alive && redir && !dut.hint_redir) begin
                 assert (push0);
-                assert (redir_pc == (push1 ? after_ins(d1) : e1));
+                assert (redir_pc == (push2 ? after_ins(d2) : push1 ? after_ins(d1) : e1));
             end
             // never held (a redirect empties the buffer: a stashed first half with a hint nothing confirmed)
             if (go) assert (push0 || pop || redir);
@@ -210,7 +231,13 @@ module align2_props (
             // two instructions that start at halfword 3 or before end by halfword 7: the window is used up (cur 8) only
             // by a confirmed hint in its second entry, so qv_align2 never has to send fetch back for an unconfirmed
             // hint there with both entries used up (that hint is dealt with once its entry is the head)
+`ifndef A2_THREE
             if (go && dut.cur == 4'd8) assert (dut.conf0_1 || dut.conf1_1);
+`else
+            // (W3f) three can use them up: an unconfirmed hint in the second then sends fetch back
+            if (go && dut.cur == 4'd8 && f_hint[rd1] && !dut.conf0_1 && !dut.conf1_1 && !dut.conf2_1)
+                assert (redir);
+`endif
         end
     end
 
@@ -224,6 +251,11 @@ module align2_props (
             cover (redir && dut.hint_redir && dut.pend_q == 1'b0 && cnt >= (PW+1)'(2));   // the next entry's hint
             cover (push0 && d0.pred_taken && !redir && cnt >= (PW+1)'(2));        // a confirmed hint
             cover (push0 && push1 && d1.pred_taken);                              // the second one taken
+            if (THREE) begin
+                cover (push2 && d2.pc[63:3] != d0.pc[63:3]);                      // three across two entries
+                cover (push2 && d2.pred_taken);                                   // the third one taken
+                cover (redir && dut.hint_redir && dut.cur == 4'd8);               // the next entry's hint, both used up
+            end
         end
     end
 
