@@ -1219,6 +1219,143 @@ def emit_pair(p: Program, recent: list[int]):
     del recent[:-8]
 
 
+def emit_triple(p: Program, recent: list[int]):
+    """--triple: what a core that dispatches three a cycle (W3f) has to get right, beside --pair's two. Runs of three
+    and more independent ALU ops (one of every three goes to the station: there are two ALU ports); a third that reads
+    the first's destination, or the second's, or both; two or three writers of one register and then a reader (the
+    youngest's value stays: the third slot's claim must win); every class in the third slot behind two ALU ops (a
+    multiply, a load, a store, a branch, an FP op, a CSR read, a divide: the last three dispatch alone); two memory
+    ops and an ALU op in each order (a group of three holds two with two engines); a branch in the first or second
+    slot with two behind it (a mispredict kills the rest of the group); LR, two ALU ops, a store and SC (the store
+    that clears the reservation can retire third); and x0 written by the older two and read by the third."""
+    have_m = "m" in p.args.isa
+    have_f = "f" in p.args.isa
+    have_a = "a" in p.args.isa
+
+    fresh = p.reg_except
+
+    def alu(rd=None, a=None, b=None):
+        rd = fresh() if rd is None else rd
+        a = p.reg_biased(recent) if a is None else a
+        b = p.reg_biased(recent) if b is None else b
+        if p.rng.random() < 0.3:
+            op = p.rng.choice(['addi', 'xori', 'ori', 'andi', 'slli', 'srai'])
+            imm = p.rng.randint(0, 63) if op in ('slli', 'srai') else p.rng.randint(-64, 63)
+            p.e(f"    {op:<7} x{rd}, x{a}, {imm}")
+        else:
+            p.e(f"    {p.rng.choice(['add', 'sub', 'xor', 'or', 'and', 'sll', 'srl', 'sra', 'slt', 'sltu', 'addw', 'subw']):<7} x{rd}, x{a}, x{b}")
+        if rd:
+            recent.append(rd)
+        return rd
+
+    def mem(addr, load=None):
+        """A load or a store at 0(addr) (a sandbox address)."""
+        if load is None:
+            load = p.rng.random() < 0.5
+        if load:
+            rd = fresh(addr)
+            p.e(f"    {p.rng.choice(['ld', 'lw', 'lwu', 'lh', 'lbu']):<7} x{rd}, 0(x{addr})")
+            recent.append(rd)
+        else:
+            p.e(f"    {p.rng.choice(['sd', 'sw', 'sh', 'sb']):<7} x{fresh(addr)}, 0(x{addr})")
+
+    k = p.rng.random()
+    if k < 0.20:                                                   # a run of three and more independent ALU ops
+        for _ in range(p.rng.randint(3, 9)):
+            alu()
+    elif k < 0.30:                                                 # the third reads the first's, the second's or both
+        x = alu()
+        y = alu()
+        c = p.rng.randrange(3)
+        if c == 0:
+            alu(a=x)
+        elif c == 1:
+            alu(b=y)
+        else:
+            alu(a=x, b=y)
+    elif k < 0.38:                                                 # two or three writers of one register, a reader
+        x = fresh()
+        for _ in range(p.rng.choice([2, 3])):
+            alu(rd=x, a=x if p.rng.random() < 0.3 else None)
+        alu(a=x)
+    elif k < 0.62:                                                 # every class in the third slot
+        alu()
+        alu()
+        c = p.rng.randrange(7)
+        if c == 0 and have_m:
+            mrd = fresh()
+            p.e(f"    {p.rng.choice(['mul', 'mulh', 'mulhu', 'mulw']):<7} x{mrd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            recent.append(mrd)
+        elif c in (0, 1):
+            addr = fresh()
+            _sandbox_addr(p, addr, width=8)
+            alu(rd=fresh(addr))
+            alu(rd=fresh(addr))
+            mem(addr)
+        elif c == 2 and not p.loop_nesting:
+            lbl = p.reserve_label("fwd")
+            p.e(f"    {p.rng.choice(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu'])}     x{p.reg_biased(recent)}, x{p.reg_biased(recent)}, {lbl}")
+        elif c == 3 and have_f:
+            emit_fp_op(p, recent)
+        elif c == 4:
+            rd = fresh()
+            p.e(f"    csrr    x{rd}, {_scratch_csr(p)}")
+            recent.append(rd)
+        elif c == 5 and have_m and not p.args.no_div:
+            drd = fresh()
+            p.e(f"    {p.rng.choice(['div', 'divu', 'rem', 'remuw']):<7} x{drd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            recent.append(drd)
+        else:
+            alu()
+    elif k < 0.76:                                                 # two memory ops and an ALU op, in each order
+        a0 = fresh()
+        _sandbox_addr(p, a0, width=8)
+        a1 = fresh(a0)
+        _sandbox_addr(p, a1, width=8)
+        if p.rng.random() < 0.3:
+            # the same dword: the younger must see the older (a store then a load, or two stores in order)
+            p.e(f"    addi    x{a1}, x{a0}, 0")
+        c = p.rng.randrange(3)
+        if c == 0:
+            alu(rd=fresh(a0, a1))
+        mem(a0)
+        if c == 1:
+            alu(rd=fresh(a0, a1))
+        mem(a1)
+        if c == 2:
+            alu(rd=fresh(a0, a1))
+    elif k < 0.86 and not p.loop_nesting:                          # a branch in the first or second slot
+        lbl = p.reserve_label("fwd")
+        br = f"    {p.rng.choice(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu'])}     x{p.reg_biased(recent)}, x{p.reg_biased(recent)}, {lbl}"
+        if p.rng.random() < 0.5:
+            p.e(br)
+            alu()
+            alu()
+        else:
+            alu()
+            p.e(br)
+            alu()
+    elif k < 0.93 and have_a and not p.args.sail_safe:             # LR, two ALU ops, a store, SC
+        a_r = fresh()
+        _sandbox_addr(p, a_r, misaligned=False, width=8)
+        s_r = fresh(a_r)
+        _sandbox_addr(p, s_r, misaligned=False, width=8)
+        lr = fresh(a_r, s_r)
+        sfx = p.rng.choice(["w", "d"])
+        p.e(f"    lr.{sfx}    x{lr}, (x{a_r})")
+        alu(rd=fresh(a_r, s_r, lr))
+        alu(rd=fresh(a_r, s_r, lr))
+        p.e(f"    sd      x{fresh(s_r)}, 0(x{s_r})")
+        sc = fresh(a_r, s_r)
+        p.e(f"    sc.{sfx}    x{sc}, x{p.reg_biased(recent)}, (x{a_r})")
+        recent += [lr, sc]
+    else:                                                          # x0 written by the older two, read by the third
+        alu(rd=0)
+        alu(rd=0)
+        alu(a=0, b=p.reg_biased(recent))
+    del recent[:-8]
+
+
 def emit_amo(p: Program, recent: list[int]):
     addr_r = p.reg()
     _sandbox_addr(p, addr_r, misaligned=False, width=8)
@@ -3026,6 +3163,9 @@ def emit_main_body(p: Program):
         if getattr(a, "pair", False) and p.rng.random() < 0.30:
             emit_pair(p, recent)
             return
+        if getattr(a, "triple", False) and p.rng.random() < 0.30:
+            emit_triple(p, recent)
+            return
         if getattr(a, "xr", False) and p.rng.random() < 0.15:
             emit_xr(p, recent)
             return
@@ -3268,6 +3408,9 @@ def main():
     ap.add_argument("--pair", action="store_true",
                     help="a third of the instructions are shaped to pair at dispatch and commit, with the hazards of "
                          "a pair (see emit_pair): for the two-wide core (O4)")
+    ap.add_argument("--triple", action="store_true",
+                    help="a third of the instructions are groups shaped for three dispatches and commits, with the "
+                         "hazards of a group of three (see emit_triple): for the three-wide core (W3f)")
     ap.add_argument("--xr", action="store_true",
                     help="some instructions are late, always-taken branches with a wrong path of everything that "
                          "must never take effect (see emit_xr): for recovery at execute (O3)")
