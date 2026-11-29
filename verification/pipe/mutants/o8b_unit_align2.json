@@ -77,8 +77,8 @@
   },
   {
    "name": "a hint confirmed by slot 1 still sends fetch back",
-   "old": "if (!o_redirect_valid && !conf0 && !conf1 && i_buf_hint && cur == 4'd4) begin",
-   "new": "if (!o_redirect_valid && !conf0 && i_buf_hint && cur == 4'd4) begin"
+   "old": "if (!o_redirect_valid && !conf0 && !conf1 && !conf2 && i_buf_hint && cur == 4'd4) begin",
+   "new": "if (!o_redirect_valid && !conf0 && !conf2 && i_buf_hint && cur == 4'd4) begin"
   },
   {
    "name": "both entries popped when the head is used up",
