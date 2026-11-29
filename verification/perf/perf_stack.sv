@@ -202,7 +202,23 @@ module perf_stack #(
     input logic             e1_early_st = 1'b0,
     input logic             e1_handoff = 1'b0,
     input logic             mem_pair = 1'b0,
-    input logic             e_both = 1'b0
+    input logic             e_both = 1'b0,
+    // (W3e) the three-wide commit (COMMIT_W 3): the third retirement (commit channel 2) as the second's above, its
+    // minstret pulse and redirect, and why it did not happen (the s2 classes, on the PERF_OX line); plain2: the second
+    // retires and may be followed (0 below COMMIT_W 3, as plain1 is at COMMIT_W 1)
+    input logic             instr_retired3 = 1'b0,
+    input logic             mispredict3 = 1'b0,
+    input logic             commit3 = 1'b0,
+    input logic [63:0]      head2_pc = '0,
+    input logic [31:0]      head2_raw = '0,
+    input logic [TAG_W-1:0] head2_tag = '0,
+    input logic             head2_mispredict = 1'b0,
+    input logic             head2_recovered = 1'b0,
+    input logic [63:0]      mem_addr2 = '0,
+    input logic             head2_valid = 1'b0,
+    input logic             head2_complete = 1'b0,
+    input logic [2:0]       head2_cls = '0,
+    input logic             plain2 = 1'b0
 );
     localparam logic [2:0] FU_DIV = 3'd2;
     localparam logic [2:0] FU_LSU = 3'd3;
@@ -238,6 +254,9 @@ module perf_stack #(
     // (OX.0) the second commit slot: every window cycle once more, in exactly one of these (they add up to window)
     longint unsigned c_s1_retire, c_s1_idle, c_s1_none, c_s1_wait_lsu, c_s1_wait_div, c_s1_wait_fpu, c_s1_wait_alu;
     longint unsigned c_s1_rule_head, c_s1_rule_pair;
+    // (W3e) the third commit slot, likewise against the second (they add up to window too)
+    longint unsigned c_s2_retire, c_s2_idle, c_s2_none, c_s2_wait_lsu, c_s2_wait_div, c_s2_wait_fpu, c_s2_wait_alu;
+    longint unsigned c_s2_rule_head, c_s2_rule_pair;
     longint unsigned c_dc_miss, c_dc_cyc, c_ic_miss, c_ic_cyc;
     // (O3) recoveries at execute: how many, the entries they killed, the ones whose branch retired in its kill cycle
     // (no gain), the cycles they redirected ahead of the branch's commit, the mispredicts commit still redirected on,
@@ -284,7 +303,8 @@ module perf_stack #(
     // 3 other: a trap or xRET; 4 is kept for a mispredict recovered at execute); addr: its physical dword (memory
     // ops). (OX.0) iss: the cycle its unit took it (acc for a memory op); ds/cs: its dispatch slot and its commit
     // channel; fr: the cycle the fetch buffer got the dword it was aligned from; dcm: the D$ refilled a line while its
-    // access was on the bus. A pair retires as two lines, the older first. Cycles count from reset.
+    // access was on the bus. A pair retires as two lines, the older first (W3e: a group of three as three). Cycles
+    // count from reset.
     bit ilptrace;
     initial ilptrace = $test$plusargs("ILPTRACE");
     localparam int IQ_MIRROR = 16;
@@ -327,15 +347,19 @@ module perf_stack #(
     endtask
 
     always @(posedge clk) if (ilptrace && !rst) begin
-        // retire first: the head's entry is read before this cycle's events touch it. A pair's redirect is its
-        // second's (a mispredicted branch: the head of a pair can cause none)
+        // retire first: the head's entry is read before this cycle's events touch it. A group's redirect is its last
+        // member's (a mispredicted branch: no member but the last can cause one)
         if (win_q == 1 && commit)
             ilp_line(head_pc, head_raw, head_tag, trap,
                      (head_mispredict && head_recovered) ? 4
                      : (!flush || commit2) ? 0 : head_mispredict ? 1 : head_serialize ? 2 : 3, mem_addr, 0);
         if (win_q == 1 && commit2)
             ilp_line(head1_pc, head1_raw, head1_tag, 1'b0,
-                     (head1_mispredict && head1_recovered) ? 4 : (flush && head1_mispredict) ? 1 : 0, mem_addr1, 1);
+                     (head1_mispredict && head1_recovered) ? 4 : (flush && !commit3 && head1_mispredict) ? 1 : 0,
+                     mem_addr1, 1);
+        if (win_q == 1 && commit3)
+            ilp_line(head2_pc, head2_raw, head2_tag, 1'b0,
+                     (head2_mispredict && head2_recovered) ? 4 : (flush && head2_mispredict) ? 1 : 0, mem_addr2, 2);
         // dispatch takes the uops decode holds, the older first (before this cycle's pops refill them)
         if (alloc_valid)  ilp_disp(alloc_tag, 0, 0);
         if (alloc2_valid) ilp_disp(alloc_tag1, 1, 1);
@@ -418,6 +442,8 @@ module perf_stack #(
             for (int k = 0; k < 4; k++) begin c_re_ser[k] <= 0; c_ear_ser[k] <= 0; end
             c_s1_retire <= 0; c_s1_idle <= 0; c_s1_none <= 0; c_s1_wait_lsu <= 0; c_s1_wait_div <= 0;
             c_s1_wait_fpu <= 0; c_s1_wait_alu <= 0; c_s1_rule_head <= 0; c_s1_rule_pair <= 0;
+            c_s2_retire <= 0; c_s2_idle <= 0; c_s2_none <= 0; c_s2_wait_lsu <= 0; c_s2_wait_div <= 0;
+            c_s2_wait_fpu <= 0; c_s2_wait_alu <= 0; c_s2_rule_head <= 0; c_s2_rule_pair <= 0;
             c_dc_miss <= 0; c_dc_cyc <= 0; c_ic_miss <= 0; c_ic_cyc <= 0;
             c_xr_n <= 0; c_xr_killed <= 0; c_xr_head <= 0; c_xr_save <= 0; c_mp_commit <= 0; c_ear_mp_x <= 0;
             c_rob_occ <= 0; c_rob_max <= 0; c_rs_occ <= 0; c_rs_max <= 0; c_rob_one <= 0; c_is_lsq <= 0;
@@ -438,7 +464,7 @@ module perf_stack #(
 
             // ---- the refill shadow: from a redirect to the first issue after it ----
             if (flush) begin
-                if ((commit && head_mispredict) || mispredict2) shadow_q <= SRC_MISPRED;
+                if ((commit && head_mispredict) || mispredict2 || mispredict3) shadow_q <= SRC_MISPRED;
                 else if (commit && head_serialize)  begin shadow_q <= SRC_SERIAL; shadow_kind_q <= ser_kind(head_cls, head_csr_wsup, head_csr_addr); end
                 else                                shadow_q <= SRC_OTHER;
             end else if (xr_fire) begin
@@ -497,7 +523,7 @@ module perf_stack #(
                         default:     c_empty_front <= c_empty_front + 1;
                     endcase
                 end
-                if (instr_retired) c_instret <= c_instret + 1 + (instr_retired2 ? 1 : 0);
+                if (instr_retired) c_instret <= c_instret + 1 + (instr_retired2 ? 1 : 0) + (instr_retired3 ? 1 : 0);
 
                 if (!iq_valid)  c_iq_empty <= c_iq_empty + 1;
                 if (!fb_valid)  c_fb_empty <= c_fb_empty + 1;
@@ -529,6 +555,20 @@ module perf_stack #(
                 end
                 else if (!plain1)                                  c_s1_rule_head <= c_s1_rule_head + 1;
                 else                                               c_s1_rule_pair <= c_s1_rule_pair + 1;
+                // (W3e) the third, against the second likewise: it retired, the second did not (s1's classes say
+                // why), or the second did and the third could not: no entry behind it, it is not done, the second may
+                // not be followed (plain2: it is mispredicted, or the core retires two), or the group rule refused it
+                if (commit3)                                       c_s2_retire    <= c_s2_retire + 1;
+                else if (!commit2)                                 c_s2_idle      <= c_s2_idle + 1;
+                else if (!head2_valid)                             c_s2_none      <= c_s2_none + 1;
+                else if (!head2_complete) begin
+                    if      (head2_cls == FU_LSU)                  c_s2_wait_lsu  <= c_s2_wait_lsu + 1;
+                    else if (head2_cls == FU_DIV)                  c_s2_wait_div  <= c_s2_wait_div + 1;
+                    else if (head2_cls == FU_FPU)                  c_s2_wait_fpu  <= c_s2_wait_fpu + 1;
+                    else                                           c_s2_wait_alu  <= c_s2_wait_alu + 1;
+                end
+                else if (!plain2)                                  c_s2_rule_head <= c_s2_rule_head + 1;
+                else                                               c_s2_rule_pair <= c_s2_rule_pair + 1;
                 if (dc_refill) begin c_dc_cyc <= c_dc_cyc + 1; if (!dc_refill_q) c_dc_miss <= c_dc_miss + 1; end
                 if (ic_refill) begin c_ic_cyc <= c_ic_cyc + 1; if (!ic_refill_q) c_ic_miss <= c_ic_miss + 1; end
                 if (sb_resp) c_sb_beats <= c_sb_beats + 1;
@@ -540,7 +580,7 @@ module perf_stack #(
                 if (e_both)   c_e_both    <= c_e_both + 1;
 
                 if (flush) begin
-                    if ((commit && head_mispredict) || (commit2 && head1_mispredict))
+                    if ((commit && head_mispredict) || (commit2 && head1_mispredict) || (commit3 && head2_mispredict))
                                                                   c_re_mispred <= c_re_mispred + 1;
                     else if (commit && head_serialize) begin
                         c_re_serial  <= c_re_serial + 1;
@@ -561,13 +601,15 @@ module perf_stack #(
                     c_xr_killed <= c_xr_killed + nk;
                     if (commit && head_tag == xr_tag) c_xr_head <= c_xr_head + 1;
                 end
-                if (flush && ((commit && head_mispredict && !head_recovered) || (commit2 && head1_mispredict && !head1_recovered)))
+                if (flush && ((commit && head_mispredict && !head_recovered) || (commit2 && head1_mispredict && !head1_recovered)
+                              || (commit3 && head2_mispredict && !head2_recovered)))
                     c_mp_commit <= c_mp_commit + 1;
                 begin
                     longint unsigned sv;
                     sv = 0;
                     if (commit && head_mispredict && head_recovered)    sv = sv + (cycle_q - xr_cycle[head_tag]);
                     if (commit2 && head1_mispredict && head1_recovered) sv = sv + (cycle_q - xr_cycle[head1_tag]);
+                    if (commit3 && head2_mispredict && head2_recovered) sv = sv + (cycle_q - xr_cycle[head2_tag]);
                     c_xr_save <= c_xr_save + sv;
                 end
                 if (lsu_bus_wait) c_bus_wait <= c_bus_wait + 1;
@@ -595,7 +637,7 @@ module perf_stack #(
                     end
                 end
 
-                // every mispredicted branch that retires, on either commit channel (O4: the second can be one)
+                // every mispredicted branch that retires, on any commit channel (O4: the second can be one; W3e: the third)
                 begin
                     int n_c, n_j, n_r;
                     longint unsigned w;
@@ -608,6 +650,10 @@ module perf_stack #(
                     if (commit2 && head1_mispredict) begin
                         case (mp_kind(head1_raw)) 0: n_c = n_c + 1; 1: n_j = n_j + 1; default: n_r = n_r + 1; endcase
                         if (mp_done_valid[head1_tag]) w = w + (cycle_q - mp_done_cycle[head1_tag] - 1);
+                    end
+                    if (commit3 && head2_mispredict) begin
+                        case (mp_kind(head2_raw)) 0: n_c = n_c + 1; 1: n_j = n_j + 1; default: n_r = n_r + 1; endcase
+                        if (mp_done_valid[head2_tag]) w = w + (cycle_q - mp_done_cycle[head2_tag] - 1);
                     end
                     c_mp_n    <= c_mp_n + n_c + n_j + n_r;
                     c_mp_cond <= c_mp_cond + n_c;
@@ -646,9 +692,12 @@ module perf_stack #(
                  c_is_rs);
         $display("PERF_LSQ: early_ld=%0d early_st=%0d bar_wait=%0d match_wait=%0d qmatch_wait=%0d handoff=%0d drain=%0d",
                  c_lq_ld, c_lq_st, c_lq_bar, c_lq_match, c_lq_qmatch, c_lq_hand, c_lq_drain);
-        $display("PERF_OX: s1_retire=%0d s1_idle=%0d s1_none=%0d s1_wait_lsu=%0d s1_wait_div=%0d s1_wait_fpu=%0d s1_wait_alu=%0d s1_rule_head=%0d s1_rule_pair=%0d dc_miss=%0d dc_cyc=%0d ic_miss=%0d ic_cyc=%0d xr_n=%0d xr_killed=%0d xr_head=%0d xr_save=%0d mp_commit=%0d ear_mp_x=%0d rob_occ=%0d rob_max=%0d rs_occ=%0d rs_max=%0d rob_one=%0d is_lsq=%0d",
+        // (W3e: the s2 classes follow the s1 ones)
+        $display("PERF_OX: s1_retire=%0d s1_idle=%0d s1_none=%0d s1_wait_lsu=%0d s1_wait_div=%0d s1_wait_fpu=%0d s1_wait_alu=%0d s1_rule_head=%0d s1_rule_pair=%0d s2_retire=%0d s2_idle=%0d s2_none=%0d s2_wait_lsu=%0d s2_wait_div=%0d s2_wait_fpu=%0d s2_wait_alu=%0d s2_rule_head=%0d s2_rule_pair=%0d dc_miss=%0d dc_cyc=%0d ic_miss=%0d ic_cyc=%0d xr_n=%0d xr_killed=%0d xr_head=%0d xr_save=%0d mp_commit=%0d ear_mp_x=%0d rob_occ=%0d rob_max=%0d rs_occ=%0d rs_max=%0d rob_one=%0d is_lsq=%0d",
                  c_s1_retire, c_s1_idle, c_s1_none, c_s1_wait_lsu, c_s1_wait_div, c_s1_wait_fpu, c_s1_wait_alu,
-                 c_s1_rule_head, c_s1_rule_pair, c_dc_miss, c_dc_cyc, c_ic_miss, c_ic_cyc,
+                 c_s1_rule_head, c_s1_rule_pair,
+                 c_s2_retire, c_s2_idle, c_s2_none, c_s2_wait_lsu, c_s2_wait_div, c_s2_wait_fpu, c_s2_wait_alu,
+                 c_s2_rule_head, c_s2_rule_pair, c_dc_miss, c_dc_cyc, c_ic_miss, c_ic_cyc,
                  c_xr_n, c_xr_killed, c_xr_head, c_xr_save, c_mp_commit, c_ear_mp_x,
                  c_rob_occ, c_rob_max, c_rs_occ, c_rs_max, c_rob_one, c_is_lsq);
         $display("PERF_W3: sb_beats=%0d sb_b2b=%0d fb_resp=%0d fb_pairs=%0d mem_pairs=%0d e1_ops=%0d e_both=%0d",
@@ -656,6 +705,9 @@ module perf_stack #(
         if (c_s1_retire + c_s1_idle + c_s1_none + c_s1_wait_lsu + c_s1_wait_div + c_s1_wait_fpu + c_s1_wait_alu
                 + c_s1_rule_head + c_s1_rule_pair != c_window)
             $display("PERF_STACK_WARN: the second slot's classes do not add up to the window");
+        if (c_s2_retire + c_s2_idle + c_s2_none + c_s2_wait_lsu + c_s2_wait_div + c_s2_wait_fpu + c_s2_wait_alu
+                + c_s2_rule_head + c_s2_rule_pair != c_window)
+            $display("PERF_STACK_WARN: the third slot's classes do not add up to the window");
         if (win_q != 2)
             $display("PERF_STACK_WARN: the window never closed (state %0d)", win_q);
         if (sum != c_window)

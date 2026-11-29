@@ -181,9 +181,10 @@ SIDE_KEYS="$SIDE_KEYS ear_ser_ro ear_ser_trapw ear_ser_csr ear_ser_sys is_rs"
 LSQ_CSV="${STACK_CSV%_stack.csv}_lsq.csv"
 LSQ_KEYS="early_ld early_st bar_wait match_wait qmatch_wait handoff drain"
 # the two-wide core's counters (OX.0): the second commit slot's classes (they add up to the window) and the caches'
-# refills, again a file of their own
+# refills, again a file of their own; (W3e) the third slot's classes, against the second, after them
 OX_CSV="${STACK_CSV%_stack.csv}_ox.csv"
 OX_KEYS="s1_retire s1_idle s1_none s1_wait_lsu s1_wait_div s1_wait_fpu s1_wait_alu s1_rule_head s1_rule_pair"
+OX_KEYS="$OX_KEYS s2_retire s2_idle s2_none s2_wait_lsu s2_wait_div s2_wait_fpu s2_wait_alu s2_rule_head s2_rule_pair"
 OX_KEYS="$OX_KEYS dc_miss dc_cyc ic_miss ic_cyc xr_n xr_killed xr_head xr_save mp_commit ear_mp_x"
 OX_KEYS="$OX_KEYS rob_occ rob_max rs_occ rs_max rob_one is_lsq"
 # the three-wide track's counters (W3), a file of their own again: the store buffer's beats, and those presented in

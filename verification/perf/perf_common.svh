@@ -26,6 +26,9 @@
 // (WIN_CSR: the window's CSR, a localparam of the instantiating module; DCREF/ICREF: the D$ and I$ refill a line,
 // 0 without caches)
 // (W3c) the second memory engine, CORE.g_mem2.lsu1, exists only with QV_PIPE_MEM_ENGINES 2: its view is 0 otherwise
+// (W3e) the third commit slot's nets exist at every QV_PIPE_COMMIT_W (its retirement, commit_pop3, is 0 below 3);
+// plain2, the second retires and may be followed, is read from qv_commit's per-slot rule s_pl and the core's
+// COMMIT_W, as qv_commit's own plain1 is for the head
 `ifdef QV_PIPE_MEM_ENGINES
 `define PERF_MEM_ENG `QV_PIPE_MEM_ENGINES
 `else
@@ -106,7 +109,13 @@
         .e1_acc(pe1_acc), .e1_acc_tag(pe1_acc_tag), .e1_go(pe1_go), .e1_go_early(pe1_early), .e1_go_tag(pe1_tag), \
         .e1_in_bus(pe1_in_bus), .e1_early_ld(pe1_eld), .e1_early_st(pe1_est), .e1_handoff(pe1_hand), \
         .mem_pair(CORE.issue_fire2 && CORE.issue0.mem_pair), \
-        .e_both(pe1_busy && ((CORE.lsu0.state_q == 2'd1) || (CORE.lsu0.state_q == 2'd2))) \
+        .e_both(pe1_busy && ((CORE.lsu0.state_q == 2'd1) || (CORE.lsu0.state_q == 2'd2))), \
+        .instr_retired3(CORE.c_instr_retired3), .mispredict3(CORE.commit_pop3 && CORE.head2_entry.mispredict), \
+        .commit3(CORE.commit_pop3), .head2_pc(CORE.head2_entry.pc), .head2_raw(CORE.head2_entry.raw), \
+        .head2_tag(CORE.head2_tag), .head2_mispredict(CORE.head2_entry.mispredict), \
+        .head2_recovered(CORE.head2_entry.recovered), .mem_addr2(CORE.lsu_res2.mem_addr), \
+        .head2_valid(CORE.head2_valid), .head2_complete(CORE.head2_entry.complete), .head2_cls(CORE.head2_ctrl.cls), \
+        .plain2((CORE.COMMIT_W > 2) && CORE.commit_pop2 && CORE.commit0.s_pl[1]) \
     );
 `define PERF_STACK_REPORT(STACK, MEM_ARRAY, ADDR) \
     begin \
