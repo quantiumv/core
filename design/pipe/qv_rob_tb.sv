@@ -53,6 +53,16 @@ module qv_rob_tb #(
     logic [QV_ROB_TAG_W-1:0] head1_tag;
     rob_ctrl_t               head1_ctrl;
     logic                    pop3 = 1'b0;            // W3e: the entry two behind the head, a third pop
+    // W3f: the second and third allocations of a cycle, and the third uop's lookups
+    logic                    alloc2_valid = 1'b0, alloc3_valid = 1'b0;
+    logic [63:0]             alloc2_pc, alloc3_pc, alloc2_next_pc, alloc3_next_pc;
+    logic [31:0]             alloc2_raw, alloc3_raw;
+    logic [4:0]              alloc2_rd, alloc3_rd;
+    logic                    alloc2_rd_wen, alloc3_rd_wen;
+    rob_ctrl_t               alloc2_ctrl, alloc3_ctrl;
+    logic [QV_ROB_TAG_W-1:0] alloc_tag1, alloc_tag2, l6_tag = '0, l7_tag = '0;
+    logic                    alloc_ready2, alloc_ready3, l6_complete, l7_complete;
+    logic [63:0]             l6_value, l7_value;
     logic                    head2_valid;
     rob_entry_t              head2;
     logic [QV_ROB_TAG_W-1:0] head2_tag;
@@ -66,6 +76,14 @@ module qv_rob_tb #(
         .i_alloc_valid(alloc_valid), .i_alloc_pc(alloc_pc), .i_alloc_raw(alloc_raw),
         .i_alloc_rd(alloc_rd), .i_alloc_rd_wen(alloc_rd_wen), .i_alloc_next_pc(alloc_next_pc),
         .i_alloc_ctrl(alloc_ctrl),
+        .i_alloc2_valid(alloc2_valid), .i_alloc2_pc(alloc2_pc), .i_alloc2_raw(alloc2_raw), .i_alloc2_rd(alloc2_rd),
+        .i_alloc2_rd_wen(alloc2_rd_wen), .i_alloc2_next_pc(alloc2_next_pc), .i_alloc2_ctrl(alloc2_ctrl),
+        .o_alloc_tag1(alloc_tag1), .o_alloc_ready2(alloc_ready2),
+        .i_alloc3_valid(alloc3_valid), .i_alloc3_pc(alloc3_pc), .i_alloc3_raw(alloc3_raw), .i_alloc3_rd(alloc3_rd),
+        .i_alloc3_rd_wen(alloc3_rd_wen), .i_alloc3_next_pc(alloc3_next_pc), .i_alloc3_ctrl(alloc3_ctrl),
+        .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
+        .i_lookup6_tag(l6_tag), .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
+        .i_lookup7_tag(l7_tag), .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
         .o_alloc_tag(alloc_tag), .o_alloc_ready(alloc_ready),
         .o_empty(empty), .i_wb(wb), .i_wb2(wb2), .i_wb3(wb3),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
@@ -106,6 +124,40 @@ module qv_rob_tb #(
         #1;
         alloc_valid = 1'b0;
         seq++;
+    endtask
+
+    // (W3f) the entry fields of number n, as do_alloc makes them
+    function automatic rob_ctrl_t ctrl_of(input int n);
+        rob_ctrl_t c;
+        c = '0;
+        c.csr_addr  = 12'(n * 37);
+        c.serialize = n[1];
+        c.cause     = 4'(n);
+        c.rvfi_rs1  = 5'(n % 7);
+        c.rvfi_rs2  = 5'(n % 11);
+        return c;
+    endfunction
+    // allocate k (1 to 3) in one cycle, as a dispatch group does (each slot only with the ones before it)
+    task automatic do_alloc_n(input int k);
+        @(negedge clk);
+        alloc_valid  = 1'b1;
+        alloc_pc     = 64'h1000 + 64'(4 * seq);       alloc_next_pc  = 64'h1004 + 64'(4 * seq);
+        alloc_raw    = 32'h5000_0000 + 32'(seq);       alloc_rd       = 5'(seq % 31 + 1);
+        alloc_rd_wen = seq[0];                          alloc_ctrl     = ctrl_of(seq);
+        alloc2_valid = k >= 2;
+        alloc2_pc    = 64'h1000 + 64'(4 * (seq + 1)); alloc2_next_pc = 64'h1004 + 64'(4 * (seq + 1));
+        alloc2_raw   = 32'h5000_0000 + 32'(seq + 1);   alloc2_rd      = 5'((seq + 1) % 31 + 1);
+        alloc2_rd_wen= (seq + 1) % 2 == 1;              alloc2_ctrl    = ctrl_of(seq + 1);
+        alloc3_valid = k >= 3;
+        alloc3_pc    = 64'h1000 + 64'(4 * (seq + 2)); alloc3_next_pc = 64'h1004 + 64'(4 * (seq + 2));
+        alloc3_raw   = 32'h5000_0000 + 32'(seq + 2);   alloc3_rd      = 5'((seq + 2) % 31 + 1);
+        alloc3_rd_wen= (seq + 2) % 2 == 1;              alloc3_ctrl    = ctrl_of(seq + 2);
+        #1;
+        tag_of[seq] = alloc_tag; tag_of[seq + 1] = alloc_tag1; tag_of[seq + 2] = alloc_tag2;
+        @(posedge clk);
+        #1;
+        alloc_valid = 1'b0; alloc2_valid = 1'b0; alloc3_valid = 1'b0;
+        seq += k;
     endtask
 
     task automatic do_complete(input int n);
@@ -388,6 +440,49 @@ module qv_rob_tb #(
         check("two pops and a flush: empty", {63'b0, empty}, 64'd1);
         check("two pops and a flush: the tail is past both", {60'b0, alloc_tag},
               64'((int'(tag_of[base]) + 2) % (2 * ROB_DEPTH)));
+
+        // ---- W3f: three allocations in one cycle, and the third uop's lookups ----
+        if (ROB_DEPTH >= 4) begin
+            check("empty: room for three", {63'b0, alloc_ready3}, 64'd1);
+            base = seq;
+            do_alloc_n(3);
+            check("three allocations: tags in order", 64'(alloc_tag), 64'((int'(tag_of[base]) + 3) % (2 * ROB_DEPTH)));
+            check("three allocations: the second's tag", 64'(tag_of[base + 1]),
+                  64'((int'(tag_of[base]) + 1) % (2 * ROB_DEPTH)));
+            check("three allocations: the third's tag", 64'(tag_of[base + 2]),
+                  64'((int'(tag_of[base]) + 2) % (2 * ROB_DEPTH)));
+            check("three allocations: the head is the first", head.pc, 64'h1000 + 64'(4 * base));
+            check("three allocations: two behind it the third", head2.pc, 64'h1000 + 64'(4 * (base + 2)));
+            check("three allocations: its raw", {32'b0, head2.raw}, 64'h5000_0000 + 64'(base + 2));
+            check("three allocations: its rd", {59'b0, head2.rd}, 64'((base + 2) % 31 + 1));
+            check("three allocations: its ctrl", {59'b0, head2_ctrl.rvfi_rs2}, 64'((base + 2) % 11));
+            do_complete(base + 2);
+            l6_tag = tag_of[base + 2]; l7_tag = tag_of[base + 1];
+            #1;
+            check("lookup 6: complete", {63'b0, l6_complete}, 64'd1);
+            check("lookup 6: its value", l6_value, val_of(base + 2));
+            check("lookup 7: not complete", {63'b0, l7_complete}, 64'd0);
+            do_complete(base); do_complete(base + 1);
+            #1;
+            check("lookup 7: complete", {63'b0, l7_complete}, 64'd1);
+            check("lookup 7: its value", l7_value, val_of(base + 1));
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
+            check("three allocated, three retired: empty", {63'b0, empty}, 64'd1);
+            // fill to DEPTH - 2: room for two but not three; a third allocation then is refused
+            base = seq;
+            for (i = 0; i < ROB_DEPTH - 2; i++) do_alloc();
+            #1;
+            check("DEPTH - 2 entries: room for two", {63'b0, alloc_ready2}, 64'd1);
+            check("DEPTH - 2 entries: no room for three", {63'b0, alloc_ready3}, 64'd0);
+            do_alloc_n(3);                               // takes two, the third is refused
+            seq--;                                       // (its number is not used)
+            #1;
+            check("a third allocation without room: the ROB is full", {63'b0, alloc_ready}, 64'd0);
+            for (i = 0; i < ROB_DEPTH; i++) do_complete(base + i);
+            @(negedge clk); flush = 1'b1; @(posedge clk); #1; flush = 1'b0;
+            check("flushed: empty", {63'b0, empty}, 64'd1);
+        end
 
         // ---- W3e: the entry two behind the head, and three pops in one cycle ----
         if (ROB_DEPTH >= 4) begin

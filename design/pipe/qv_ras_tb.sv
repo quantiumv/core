@@ -21,7 +21,8 @@
  * beats a restore in the same cycle.
  */
 module qv_ras_tb #(
-    parameter int REPAIR = 0
+    parameter int REPAIR = 0,
+    parameter bit OPS3   = 1'b0      // W3f: a third op a cycle in the random run
 );
     int   pass_count = 0;
     int   fail_count = 0;
@@ -35,20 +36,22 @@ module qv_ras_tb #(
     logic rst = 1'b1;
 
     logic        go = 1'b0;
-    logic [1:0]  op0 = 2'b00, op1 = 2'b00;
-    logic [63:0] a0 = '0, a1 = '0, ca = '0;
+    logic [1:0]  op0 = 2'b00, op1 = 2'b00, op2 = 2'b00;
+    logic [63:0] a0 = '0, a1 = '0, a2 = '0, ca = '0;
+    logic [1:0]  o2_g = 2'b00;          // (W3f) the third op the next cycle() applies, and its address
+    logic [63:0] x2_g = '0;
     logic        cpush = 1'b0, cpop = 1'b0, flush = 1'b0;
     logic [63:0] top;
     logic        has1;
-    qv_pkg::ras_snap_t snap0, snap1, rsnap = '0;
+    qv_pkg::ras_snap_t snap0, snap1, snap2, rsnap = '0;
     logic        restore = 1'b0;
 
     qv_ras #(.DEPTH(DEPTH), .REPAIR(REPAIR)) dut (
         .clk(clk), .rst(rst),
-        .i_sp_op0(op0), .i_sp_addr0(a0), .i_sp_op1(op1), .i_sp_addr1(a1),
+        .i_sp_op0(op0), .i_sp_addr0(a0), .i_sp_op1(op1), .i_sp_addr1(a1), .i_sp_op2(op2), .i_sp_addr2(a2),
         .i_cm_push(cpush), .i_cm_addr(ca), .i_cm_pop(cpop), .i_flush(flush),
         .o_top(top), .o_has1(has1),
-        .o_snap0(snap0), .o_snap1(snap1), .i_restore(restore), .i_restore_snap(rsnap)
+        .o_snap0(snap0), .o_snap1(snap1), .o_snap2(snap2), .i_restore(restore), .i_restore_snap(rsnap)
     );
 
     // ---------------- model ----------------
@@ -83,9 +86,10 @@ module qv_ras_tb #(
                          input logic cp, input logic [63:0] cx, input logic cq, input logic fl);
         @(negedge clk);
         go = g; op0 = g ? o0 : 2'b00; a0 = x0; op1 = g ? o1 : 2'b00; a1 = x1; cpush = cp; ca = cx; cpop = cq; flush = fl;
+        op2 = g ? o2_g : 2'b00; a2 = x2_g;
         if (REPAIR > 0 && g) check_snaps(o0, x0, o1, x1);
         @(posedge clk); #1;
-        go = 1'b0; op0 = 2'b00; op1 = 2'b00; cpush = 1'b0; cpop = 1'b0; flush = 1'b0;
+        go = 1'b0; op0 = 2'b00; op1 = 2'b00; op2 = 2'b00; cpush = 1'b0; cpop = 1'b0; flush = 1'b0;
         if (cq) m_pop_c();
         if (cp) m_push_c(cx);
         if (fl) begin
@@ -94,6 +98,7 @@ module qv_ras_tb #(
         end else if (g) begin
             if (o0 == 2'b01) m_push_s(x0); else if (o0 == 2'b10) m_pop_s();
             if (o1 == 2'b01) m_push_s(x1); else if (o1 == 2'b10) m_pop_s();
+            if (o2_g == 2'b01) m_push_s(x2_g); else if (o2_g == 2'b10) m_pop_s();
         end
     endtask
 
@@ -110,6 +115,9 @@ module qv_ras_tb #(
         if (o1 == 2'b01) m_push_s(x1); else if (o1 == 2'b10) m_pop_s();
         check("snapshot after op 1: count", 64'(snap1.cnt), 64'(ms_n));
         if (REPAIR > 1 && ms_n > 0) check("snapshot after op 1: top", snap1.top, ms[0]);
+        if (o2_g == 2'b01) m_push_s(x2_g); else if (o2_g == 2'b10) m_pop_s();
+        check("snapshot after op 2: count", 64'(snap2.cnt), 64'(ms_n));
+        if (REPAIR > 1 && ms_n > 0) check("snapshot after op 2: top", snap2.top, ms[0]);
         for (int i = 0; i < DEPTH; i++) ms[i] = keep[i];
         ms_n = keep_n;
     endtask
@@ -189,10 +197,12 @@ module qv_ras_tb #(
         for (int i = 0; i < 6000; i++) begin
             logic [1:0] o0, o1;
             o0 = 2'($urandom % 3); o1 = 2'($urandom % 3);
+            if (OPS3) begin o2_g = 2'($urandom % 3); x2_g = 64'($urandom); end
             cycle(($urandom % 4) != 0, o0, 64'($urandom), o1, 64'($urandom),
                   ($urandom % 5) == 0, 64'($urandom), ($urandom % 5) == 1, ($urandom % 12) == 0);
             compare("random");
         end
+        o2_g = 2'b00;
         check("random run: no mismatch", 64'(fail_count - errs0), 64'd0);
 
         if (REPAIR > 0) begin

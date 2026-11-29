@@ -37,6 +37,7 @@ module qv_rs_tb #(
     parameter int CYCLES     = 40000,
     parameter int SEED       = 1,
     parameter bit PUSH2      = 1'b0,
+    parameter bit PUSH3      = 1'b0,        // W3f: a third push behind the second (with PUSH2)
     parameter int ALU_PORTS  = 1
 );
     import qv_pkg::*;
@@ -56,9 +57,9 @@ module qv_rs_tb #(
     logic rst = 1'b1;
 
     // ---------------- DUT ----------------
-    logic      flush = 1'b0, push = 1'b0, push2 = 1'b0;
-    rs_entry_t push_e = '0, push2_e = '0;
-    logic      room, room2, has_div, has_fds;
+    logic      flush = 1'b0, push = 1'b0, push2 = 1'b0, push3 = 1'b0;
+    rs_entry_t push_e = '0, push2_e = '0, push3_e = '0;
+    logic      room, room2, room3, has_div, has_fds;
     wb_t       wb = '0, wbl = '0, wbd = '0, wbc = '0, wbp = '0;
     wb_fp_t    wbf = '0;
     logic      div_free = 1'b1, ds_free = 1'b1;
@@ -71,6 +72,7 @@ module qv_rs_tb #(
         .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
         .i_push(push), .i_push_e(push_e), .o_room(room), .o_has_div(has_div), .o_has_fds(has_fds),
         .i_push2(push2), .i_push2_e(push2_e), .o_room2(room2),
+        .i_push3(push3), .i_push3_e(push3_e), .o_room3(room3),
         .i_wb(wb), .i_wbp(wbp), .i_wbl(wbl), .i_wbd(wbd), .i_wbf(wbf), .i_wbc(wbc),
         .i_div_free(div_free), .i_fpu_ds_free(ds_free),
         .o_sel_ab(sel_ab), .o_sel_div(sel_div), .o_sel_fpu(sel_fpu),
@@ -213,12 +215,13 @@ module qv_rs_tb #(
 
     // ---------------- coverage ----------------
     int n_p1, n_p1_mul_skip, n_p1_flush, n_kill, n_killed, n_kill_sel;
+    int n_push3 = 0;
     int n_push, n_push2, n_ab, n_alu, n_bru, n_div, n_fpu, n_fds, n_flush, n_capture, n_same, n_late, n_ooo, n_div_hold,
         n_fds_hold, n_full;
 
     // ---------------- the run ----------------
     int  t, e_ab, e_div, e_fds, e_fpu, e_p1, div_busy_until, ds_busy_until, old_gn;
-    logic f_ab, f_div, f_fds, f_fpu, f_p1, x_div, x_fpu, pushed_now, pushed2_now, kill_now;
+    logic f_ab, f_div, f_fds, f_fpu, f_p1, x_div, x_fpu, pushed_now, pushed2_now, pushed3_now, kill_now;
     rs_entry_t gf;
     int        seed_v;
 
@@ -288,15 +291,17 @@ module qv_rs_tb #(
             // ---- push ----
             push = 1'b0;
             push2 = 1'b0;
-            for (int sl = 0; sl < (PUSH2 ? 2 : 1); sl++) begin
+            push3 = 1'b0;
+            for (int sl = 0; sl < (PUSH3 ? 3 : PUSH2 ? 2 : 1); sl++) begin
               int gi;
               gi = gn + sl;
-              if (!flush && !kill_now && gi < DEPTH && (sl == 0 || push) && ($urandom % 100) < 55 && free_tags() > 0) begin
+              if (!flush && !kill_now && gi < DEPTH && (sl == 0 || (sl == 1 && push) || (sl == 2 && push2))
+                  && ($urandom % 100) < 55 && free_tags() > 0) begin
                 int kind, tg;
                 rs_entry_t e;
                 kind = $urandom % 100;
                 if (sl == 0) kind = kind < 35 ? 0 : kind < 50 ? 1 : kind < 65 ? 2 : kind < 85 ? 3 : 4;
-                else         kind = kind < 45 ? 0 : kind < 70 ? 1 : 3;       // slot 1: never DIV or FDS
+                else         kind = kind < 45 ? 0 : kind < 70 ? 1 : 3;       // slots 1 and 2: never DIV or FDS
                 tg   = alloc_tag();
                 e           = '0;
                 e.kind      = qv_rs_kind_e'(kind);
@@ -355,8 +360,9 @@ module qv_rs_tb #(
                     if (k == 0) e.a = o; else if (k == 1) e.b = o; else e.c = o;
                 end
                 g_e[gi] = e;
-                if (sl == 0) begin push_e  = e; push  = 1'b1; n_push++;  end
-                else         begin push2_e = e; push2 = 1'b1; n_push2++; end
+                if (sl == 0)      begin push_e  = e; push  = 1'b1; n_push++;  end
+                else if (sl == 1) begin push2_e = e; push2 = 1'b1; n_push2++; end
+                else              begin push3_e = e; push3 = 1'b1; n_push3++; end
               end
             end
             #1;
@@ -389,6 +395,7 @@ module qv_rs_tb #(
 
             check($sformatf("t=%0d room", t), b(room), b(gn < DEPTH));
             check($sformatf("t=%0d room for two", t), b(room2), b(gn + 2 <= DEPTH));
+            check($sformatf("t=%0d room for three", t), b(room3), b(gn + 3 <= DEPTH));
             check($sformatf("t=%0d has_div", t), b(has_div), b(f_div));
             check($sformatf("t=%0d has_fds", t), b(has_fds), b(f_fds));
             check($sformatf("t=%0d ALU/BRU port taken", t), b(sel_ab), b(f_ab));
@@ -445,11 +452,13 @@ module qv_rs_tb #(
             // ---- the edge: the model follows ----
             pushed_now = push;
             pushed2_now = push2;
+            pushed3_now = push3;
             old_gn     = gn;
             @(posedge clk);
             #1;
             push = 1'b0;
             push2 = 1'b0;
+            push3 = 1'b0;
             kill_vec = '0;
             for (int i = 0; i < gn; i++) if (g_kill[i]) begin tag_used[g_tag[i]] = 1'b0; n_killed++; end
             if (f_ab)  begin tag_used[g_tag[e_ab]] = 1'b0; end
@@ -471,6 +480,10 @@ module qv_rs_tb #(
             end
             if (pushed2_now) begin                        // behind the first
                 g_move(old_gn + 1, gn);
+                gn++;
+            end
+            if (pushed3_now) begin                        // (W3f) behind the second
+                g_move(old_gn + 2, gn);
                 gn++;
             end
             // producers that delivered in cycle t leave (their tags are free for reuse)
@@ -495,6 +508,8 @@ module qv_rs_tb #(
                  n_same, n_late, n_div_hold, n_fds_hold, n_full, n_flush);
         check("coverage: ALU issued", b(n_alu > 100), 1);
         if (PUSH2 && DEPTH > 1) check("coverage: second pushes", b(n_push2 > 500), 1);
+        if (PUSH3 && DEPTH > 2) check("coverage: third pushes", b(n_push3 > 200), 1);
+        if (PUSH3) $display("qv_rs_tb: %0d third pushes", n_push3);
         check("coverage: BRU issued", b(n_bru > 50), 1);
         if (ALU_PORTS > 1) begin
             $display("qv_rs_tb: second ALU port %0d, a multiply passed over %0d times", n_p1, n_p1_mul_skip);

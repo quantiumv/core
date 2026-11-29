@@ -164,6 +164,9 @@ pipe_btb_ctr_tb|design/pipe/qv_btb_tb.sv||design|pipe|pass||-Pqv_btb_tb.CTR=1
 pipe_ras_tb|design/pipe/qv_ras_tb.sv||design|pipe|pass|
 pipe_ras_tb_r1|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=1
 pipe_ras_tb_r2|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=2
+pipe_ras_tb_o3|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.OPS3=1
+pipe_ras_tb_r1_o3|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=1 -Pqv_ras_tb.OPS3=1
+pipe_ras_tb_r2_o3|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=2 -Pqv_ras_tb.OPS3=1
 pipe_bht_tb|design/pipe/qv_bht_tb.sv||design|pipe|pass|
 pipe_gshare_tb|design/pipe/qv_gshare_tb.sv||design|pipe|pass|
 pipe_gshare_small_tb|design/pipe/qv_gshare_tb.sv||design|pipe|pass||-Pqv_gshare_tb.H=3 -Pqv_gshare_tb.BITS=3
@@ -224,6 +227,9 @@ pipe_lsu_handoff_tb|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass||-Pqv_lsu_e
 pipe_lsu_early_nosb_tb|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass||-Pqv_lsu_early_tb.SB_EN=0
 pipe_lsu_dc_tb|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass|
 pipe_lsu_dc_hand0_tb|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass||-Pqv_lsu_dc_tb.HANDOFF=0
+pipe_fifo_tb_d8|design/pipe/qv_fifo_tb.sv||design|pipe|pass||
+pipe_fifo_tb_d4|design/pipe/qv_fifo_tb.sv||design|pipe|pass||-Pqv_fifo_tb.DEPTH=4 -Pqv_fifo_tb.SEED=2
+pipe_fifo_tb_d2|design/pipe/qv_fifo_tb.sv||design|pipe|pass||-Pqv_fifo_tb.DEPTH=2 -Pqv_fifo_tb.SEED=3
 pipe_rob_tb_d8|design/pipe/qv_rob_tb.sv||design|pipe|pass||-Pqv_rob_tb.ROB_DEPTH=8
 pipe_rob_tb_d4|design/pipe/qv_rob_tb.sv||design|pipe|pass||-Pqv_rob_tb.ROB_DEPTH=4
 pipe_rob_tb_d2|design/pipe/qv_rob_tb.sv||design|pipe|pass||-Pqv_rob_tb.ROB_DEPTH=2
@@ -241,6 +247,9 @@ pipe_rs_tb_d8_l0_p2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEP
 pipe_rs_tb_d4_a2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=8
 pipe_rs_tb_d8_a2_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=9
 pipe_rs_tb_d2_a2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=10
+pipe_rs_tb_d4_p3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=11
+pipe_rs_tb_d8_p3_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=12
+pipe_rs_tb_d2_p3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.SEED=13
 pipe_backend_tb_b1s0r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b0s0r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b1s0r8_csr|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.CSR_LATE=1
