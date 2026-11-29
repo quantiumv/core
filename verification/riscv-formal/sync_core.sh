@@ -1,5 +1,5 @@
 #!/bin/bash
-# sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2 -- copy a core's RTL, the shared
+# sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3 -- copy a core's RTL, the shared
 # wrapper and its checks.cfg into the riscv-formal checkout and regenerate its
 # checks. Run under WSL. The checkout defaults to ~/riscv-formal (override
 # with RVFORMAL=...); it carries this repo's local patches, see
@@ -36,9 +36,12 @@
 #                AMO checks (needs the patch and isa_rv64ia.txt from
 #                quantiumv/README.md in the riscv-formal checkout)
 #   pipe-w2   -> $RVFORMAL/cores/quantiumv_pipe_w2: two retirement channels (O4), with its own checks.cfg
+#   pipe-w3   -> $RVFORMAL/cores/quantiumv_pipe_w3: three retirement channels (W3e), its own checks.cfg and a RAM
+#                window (as pipe-sb), so memory ops retire on channels 1 and 2
 #
 # A model's folder is quantiumv_ and its name with - as _ (quantiumv for ref); run_sweep.sh and sweep_status.sh
-# name it the same way. Its checks.cfg comes from quantiumv_pipe/ but for pipe-amo and pipe-w2 (their own folders).
+# name it the same way. Its checks.cfg comes from quantiumv_pipe/ but for pipe-amo, pipe-w2 and pipe-w3 (their own
+# folders).
 #
 # QV_FORMAL_DEFS="A=1 ..." adds defines to a pipe model's build (e.g. a knob that is off by default).
 #
@@ -55,12 +58,12 @@ case "${1:-}" in
         REF=1
         # the reference's own files (ref_design_files.list) and its macros header, flat in design/ (the cfg lists them)
         FILES="$(grep -E '^verification/reference/' verification/regress/ref_design_files.list) verification/reference/ref_macros.svh" ;;
-    pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2)
+    pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3)
         NAME=quantiumv_pipe                                   # where checks.cfg comes from
-        case "$1" in pipe-amo|pipe-w2) NAME=quantiumv_${1//-/_} ;; esac
+        case "$1" in pipe-amo|pipe-w2|pipe-w3) NAME=quantiumv_${1//-/_} ;; esac
         FILES=$(grep -E '^design/(pipe/|decoder\.sv|alu\.sv|c_expand\.sv|csr_file\.sv|register_file\.sv|divider\.sv)' \
                     verification/regress/design_files.list) ;;
-    *) echo "usage: sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2" >&2; exit 2 ;;
+    *) echo "usage: sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3" >&2; exit 2 ;;
 esac
 if [ -n "$REF" ]; then MODEL=quantiumv; else MODEL=quantiumv_${1//-/_}; fi
 
@@ -79,6 +82,7 @@ cp "$REPO/verification/riscv-formal/$NAME/checks.cfg" "$DST/"
 [ "$1" != "pipe-fpu" ] || sed -i 's/ -D QV_FORMAL_NO_FPU/ -D QV_FORMAL_FPU_ABSTRACT/' "$DST/checks.cfg"
 [ "$1" != "pipe-sb" ] || sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=0/' "$DST/checks.cfg"
 [ "$1" != "pipe-dc" ] || sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=1/' "$DST/checks.cfg"
+[ "$1" != "pipe-w3" ] || sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=0/' "$DST/checks.cfg"
 # (O7) every pipelined model keeps the 8-entry package and its 4-bit tags (the wrapper checks it), and pipe-full
 # keeps the station and queue it was proven at, whatever the core's defaults become
 if [ -z "$REF" ]; then

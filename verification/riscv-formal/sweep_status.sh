@@ -1,5 +1,5 @@
 #!/bin/bash
-# sweep_status.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2 [--only REGEX] [--summary] [--detail]
+# sweep_status.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3 [--only REGEX] [--summary] [--detail]
 #
 # The status table run_sweep.sh prints at its end, without running anything: one line per generated check
 # (PASS, FAIL, TIMEOUT, ERROR, incomplete = still running or never finished, not run) and the PASS count.
@@ -11,8 +11,8 @@ set -u
 RVFORMAL=${RVFORMAL:-$HOME/riscv-formal}
 ONLY="."; SUMMARY=0; DETAIL=0
 case "${1:-}" in
-    ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2) ;;
-    *) echo "usage: sweep_status.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2 [--only REGEX] [--summary] [--detail]" >&2; exit 2 ;;
+    ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3) ;;
+    *) echo "usage: sweep_status.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3 [--only REGEX] [--summary] [--detail]" >&2; exit 2 ;;
 esac
 # the model's folder under cores/, as sync_core.sh names it: quantiumv for ref, else quantiumv_ and the model
 if [ "$1" == "ref" ]; then NAME=quantiumv; else NAME=quantiumv_${1//-/_}; fi
