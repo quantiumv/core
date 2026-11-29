@@ -151,7 +151,7 @@
 `ifndef QV_PIPE_ROB_DEPTH
 `define QV_PIPE_ROB_DEPTH 4
 `endif
-`define QV_PIPE_IQ_DEPTH  2
+`define QV_PIPE_IQ_DEPTH  ((`QV_PIPE_DISPATCH_W > 2) ? 4 : 2)    // (W3f) a group of three needs three in the IQ
 `define QV_PIPE_FB_DEPTH  2
 `define QV_PIPE_TLB_ENTRIES 1
 `define QV_PIPE_BTB_ENTRIES ((`QV_PIPE_BP) ? 2 : 0)
