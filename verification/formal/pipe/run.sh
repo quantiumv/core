@@ -53,6 +53,11 @@
 #   2 x 2, bmc4 at 4 x 4; --mutants: a hit on an invalid line, an install after a snoop or an error, an update that
 #   writes a line not holding its address or ignores its byte select, a snoop or an invalidation ignored, cyc held into
 #   the response cycle, the beats out of order, the answer from the wrong beat, an error that does not end the refill.
+#   (W3e) commit.sby (qv_commit's commit group at three commits, every input free, against a COMMIT_W 2 and a 1
+#   instance on the same inputs): prove, bmc, cover; --mutants: a third slot at COMMIT_W 2, a member behind a
+#   mispredicted one, two posted stores or branches or FP writes in a group, the third's store not pushed, its register
+#   write, claim clear or minstret pulse wrong, the order or the architectural pc not past it, the reservation not
+#   cleared by it, its FP write, RVFI order, redirect or training lost, its valid or memory result taken for granted.
 #   (W3c) lsq2.sby (qv_lsq2 between a ROB model and two model engines): bmc and cover at depth 2 and 4; dc.sby's
 #   second lookup; --mutants: the cross-engine rule ignored or blind to the dword, a match that is not age-filtered,
 #   both engines steered to slot 0, a kill that leaves an engine's record, a barrier ignored, a second retirement's
@@ -90,6 +95,8 @@ run_task dc bmc4
 for task in bmc cover opw opw_cover; do run_task lsq $task; done
 # (W3c) the queue for two engines, with model engines (lsq2.sby): bounded, at depth 2 and 4
 for task in bmc cover d4_bmc d4_cover; do run_task lsq2 $task; done
+# (W3e) the commit group at three commits
+for task in prove bmc cover; do run_task commit $task; done
 
 if [ "${1:-}" == "--mutants" ]; then
     T=$(mktemp -d)
@@ -321,6 +328,25 @@ EOF
     multi_mutant gh_flush_stale         gh.sby     qv_gshare "s/if (i_flush)        h_q <= hc_next;/if (i_flush)        h_q <= hc_q;/"
     multi_mutant gh_shift_lost          gh.sby     qv_gshare "s/else if (i_cond)    h_q <= shift(h_q, i_pred);/else if (1'b0)      h_q <= shift(h_q, i_pred);/"
     multi_mutant gh_commit_stuck        gh.sby     qv_gshare "s/wire \[H-1:0\]    hc_next = i_upd_valid ? shift(hc_q, i_upd_taken) : hc_q;/wire [H-1:0]    hc_next = hc_q;/"
+    # (W3e) the commit group at three commits
+    multi_mutant commit_w3_at_w2            commit.sby qv_commit 's/assign ret\[k\]   = (k < COMMIT_W)/assign ret[k]   = (k <= COMMIT_W)/'
+    multi_mutant commit_behind_mispredict   commit.sby qv_commit 's/assign s_pl\[k\]  = !e.mispredict;/assign s_pl[k]  = 1'"'"'b1;/'
+    multi_mutant commit_two_posted          commit.sby qv_commit 's/assign s_grp\[k\] = !(s_post\[k\] \&\& |s_post\[k-1:0\]) \&\& /assign s_grp[k] = /'
+    multi_mutant commit_two_branches        commit.sby qv_commit 's/ \&\& !(s_ctl\[k\] \&\& |s_ctl\[k-1:0\])$//'
+    multi_mutant commit_two_fp_writes       commit.sby qv_commit 's/\&\& !(s_fpw\[k\] \&\& |s_fpw\[k-1:0\]);/;/'
+    multi_mutant commit_push2_lost          commit.sby qv_commit 's/assign o_sb_push2 = ret\[2\] \&\& s_post\[2\];/assign o_sb_push2 = 1'"'"'b0;/'
+    multi_mutant commit_rf3_value           commit.sby qv_commit 's/assign o_regfile3_data = he2.value;/assign o_regfile3_data = he1.value;/'
+    multi_mutant commit_clear3_tag          commit.sby qv_commit 's/assign o_commit3_tag    = ht2;/assign o_commit3_tag    = ht1;/'
+    multi_mutant commit_instret3_lost       commit.sby qv_commit 's/assign o_instr_retired3 = ret\[2\];/assign o_instr_retired3 = 1'"'"'b0;/'
+    multi_mutant commit_order_two           commit.sby qv_commit 's/ + 2'"'"'(ret\[2\]);/;/'
+    multi_mutant commit_pc_past_second      commit.sby qv_commit 's/wire \[63:0\] last_next_pc = ret\[2\] ? he2.next_pc : /wire [63:0] last_next_pc = /'
+    multi_mutant commit_res_two             commit.sby qv_commit 's/end else if (|(ret \& s_stc)) begin/end else if (|(ret[1:0] \& s_stc[1:0])) begin/'
+    multi_mutant commit_fp_sel3             commit.sby qv_commit 's/assign o_fprf_sel  = fp_w\[2\] ? he2.rd : /assign o_fprf_sel  = /'
+    multi_mutant commit_rvfi2_order         commit.sby qv_commit 's/assign o_rvfi2_order      = order_q + 64.d2;/assign o_rvfi2_order      = order_q + 64'"'"'d1;/'
+    multi_mutant commit_redirect3_lost      commit.sby qv_commit 's/wire        young_redir  = |(ret\[NS-1:1\] \& s_mp\[NS-1:1\]);/wire        young_redir  = ret[1] \&\& s_mp[1];/'
+    multi_mutant commit_train3_lost         commit.sby qv_commit 's/assign t_entry = (ret\[2\] \&\& s_ctl\[2\]) ? he2 : /assign t_entry = /'
+    multi_mutant commit_valid3_assumed      commit.sby qv_commit 's/assign hv   = {i_head2_valid,/assign hv   = {i_head1_valid,/'
+    multi_mutant commit_res3_assumed        commit.sby qv_commit 's/assign hrok = {i_lsu_res2_ok,/assign hrok = {1'"'"'b1,/'
     rm -rf "$T"
 fi
 

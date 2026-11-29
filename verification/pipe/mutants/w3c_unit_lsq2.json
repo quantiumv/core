@@ -119,8 +119,8 @@
   },
   {
    "name": "a barrier is cleared by the second retirement only when it is the head's",
-   "old": "        return (bar_retire && i_pop_tag == t) || (bar_retire2 && i_pop2_tag == t);",
-   "new": "        return (bar_retire && i_pop_tag == t);"
+   "old": "        return (bar_retire && i_pop_tag == t) || (bar_retire2 && i_pop2_tag == t) || (bar_retire3 && i_pop3_tag == t);",
+   "new": "        return (bar_retire && i_pop_tag == t) || (bar_retire3 && i_pop3_tag == t);"
   },
   {
    "name": "two takes advance the send pointer by one",
