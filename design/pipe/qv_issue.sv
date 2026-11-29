@@ -178,6 +178,12 @@ module qv_issue #(
     input  logic                             i_commit2_rd_wen = 1'b0,
     input  logic                             i_commit2_rd_fp = 1'b0,
     input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_commit2_tag = '0,
+    // W3e: a third (the youngest of the three)
+    input  logic                             i_commit3_valid = 1'b0,
+    input  logic [4:0]                       i_commit3_rd = 5'b0,
+    input  logic                             i_commit3_rd_wen = 1'b0,
+    input  logic                             i_commit3_rd_fp = 1'b0,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_commit3_tag = '0,
 
     // O4c: the second dispatching uop (slot 1), and what it needs of its own; the defaults are a one-wide core
     input  logic                             i_uop1_valid = 1'b0,
@@ -733,6 +739,13 @@ module qv_issue #(
             if (i_commit2_valid && i_commit2_rd_wen && i_commit2_rd_fp
                     && fprod_busy_q[i_commit2_rd] && fprod_tag_q[i_commit2_rd] == i_commit2_tag)
                 fprod_busy_q[i_commit2_rd] <= 1'b0;
+            // (W3e) the third retirement's, the same way
+            if (i_commit3_valid && i_commit3_rd_wen && i_commit3_rd != 5'd0 && !i_commit3_rd_fp
+                    && prod_busy_q[i_commit3_rd] && prod_tag_q[i_commit3_rd] == i_commit3_tag)
+                prod_busy_q[i_commit3_rd] <= 1'b0;
+            if (i_commit3_valid && i_commit3_rd_wen && i_commit3_rd_fp
+                    && fprod_busy_q[i_commit3_rd] && fprod_tag_q[i_commit3_rd] == i_commit3_tag)
+                fprod_busy_q[i_commit3_rd] <= 1'b0;
             if (o_issue && i_uop.rd_wen && i_uop.rd_fp) begin
                 fprod_busy_q[i_uop.rd] <= 1'b1;
                 fprod_tag_q[i_uop.rd]  <= i_alloc_tag;

@@ -359,7 +359,7 @@ module core
     parameter bit DCACHE    = `QV_PIPE_DCACHE,       // (O5a) the D$ inside the core (needs a PMA window)
     parameter int DC_LINES  = `QV_PIPE_DC_LINES,     // ... its lines (a power of 2)
     parameter int DC_WORDS  = `QV_PIPE_DC_WORDS,     // ... dwords a line (a power of 2)
-    parameter int COMMIT_W   = `QV_PIPE_COMMIT_W,    // instructions retired a cycle (1 or 2): the RVFI channels
+    parameter int COMMIT_W   = `QV_PIPE_COMMIT_W,    // instructions retired a cycle (1 to 3): the RVFI channels
     parameter int DISPATCH_W = `QV_PIPE_DISPATCH_W,  // instructions dispatched a cycle (1 or 2)
     parameter int ALU_PORTS  = `QV_PIPE_ALU_PORTS,   // ALU issue ports (1 or 2)
     parameter bit SB_YIELD_READY = `QV_PIPE_SB_YIELD_READY,   // the store buffer yields to any ready LSU access (P9d)
@@ -950,6 +950,9 @@ module core
     logic                    c2_valid, c2_rd_wen, c2_rd_fp;   // O4: the second retirement of a pair
     logic [4:0]              c2_rd;
     logic [QV_ROB_TAG_W-1:0] c2_tag;
+    logic                    c3_valid, c3_rd_wen, c3_rd_fp;   // W3e: the third retirement of a group
+    logic [4:0]              c3_rd;
+    logic [QV_ROB_TAG_W-1:0] c3_tag;
     // F/D: the FP register file's read ports (issue), the third ROB lookup, the FPU's request and writeback
     logic [4:0]              frs1_sel, frs2_sel, frs3_sel;
     logic [63:0]             frs1_data, frs2_data, frs3_data;
@@ -1002,16 +1005,19 @@ module core
         .i_commit_valid(c_valid), .i_commit_rd(c_rd), .i_commit_rd_wen(c_rd_wen), .i_commit_rd_fp(c_rd_fp),
         .i_commit_tag(c_tag), .i_wbd(div_wb), .i_wbc(c_bus),
         .i_commit2_valid(c2_valid), .i_commit2_rd(c2_rd), .i_commit2_rd_wen(c2_rd_wen), .i_commit2_rd_fp(c2_rd_fp),
-        .i_commit2_tag(c2_tag)
+        .i_commit2_tag(c2_tag),
+        .i_commit3_valid(c3_valid), .i_commit3_rd(c3_rd), .i_commit3_rd_wen(c3_rd_wen), .i_commit3_rd_fp(c3_rd_fp),
+        .i_commit3_tag(c3_tag)
     );
 
     lsu_res_t lsu_res;                     // the result of the memory op at the ROB head (commit, RVFI, the store buffer)
-    lsu_res_t lsq_res0, lsq_res1;          // (with the queue) its oldest entry's result, and the one behind it
+    lsu_res_t lsq_res0, lsq_res1, lsq_res2; // (with the queue) its oldest entry's result, and the two behind it
     lsu_res_t lsu_res1;                    // (O4) the second retirement's, when it is a memory op
+    lsu_res_t lsu_res2;                    // (W3e) the third's
     logic     c_sfence;                    // commit: an SFENCE.VMA retires, empty the TLBs
 
     // ---------------- ROB ----------------
-    logic                    head_valid, commit_pop, commit_pop2;
+    logic                    head_valid, commit_pop, commit_pop2, commit_pop3;
     rob_entry_t              head_entry;
     logic [QV_ROB_TAG_W-1:0] head_tag;
     rob_ctrl_t               head_ctrl;
@@ -1019,6 +1025,10 @@ module core
     rob_entry_t              head1_entry;
     logic [QV_ROB_TAG_W-1:0] head1_tag;
     rob_ctrl_t               head1_ctrl;
+    logic                    head2_valid;   // W3e: the entry two behind the head
+    rob_entry_t              head2_entry;
+    logic [QV_ROB_TAG_W-1:0] head2_tag;
+    rob_ctrl_t               head2_ctrl;
 
     qv_rob #(.ROB_DEPTH(ROB_DEPTH)) rob0 (
         .clk(clk), .rst(rst), .i_flush(flush),
@@ -1040,6 +1050,8 @@ module core
         .o_head_ctrl(head_ctrl), .i_commit_pop(commit_pop),
         .o_head1_valid(head1_valid), .o_head1_entry(head1_entry), .o_head1_tag(head1_tag),
         .o_head1_ctrl(head1_ctrl), .i_commit_pop2(commit_pop2),
+        .o_head2_valid(head2_valid), .o_head2_entry(head2_entry), .o_head2_tag(head2_tag),
+        .o_head2_ctrl(head2_ctrl), .i_commit_pop3(commit_pop3),
         .i_kill(xr_kill), .i_kill_tag(xr_kill_tag), .o_kill_vec(kill_vec), .i_wb_recover(x_cap),
         .o_surv_live(surv_live), .o_surv_tag(surv_tag), .o_surv_rd(surv_rd),
         .o_surv_int(surv_int), .o_surv_fp(surv_fp), .o_surv_csr(surv_csr),
@@ -1347,6 +1359,7 @@ module core
                 .o_eng_req(eng_req), .i_eng_take(eng_take), .i_eng_wb(lsu_wb), .i_eng_res(eng_res),
                 .i_pop(commit_pop), .i_pop_tag(head_tag), .o_head_res(lsq_res0),
                 .i_pop2(commit_pop2), .i_pop2_tag(head1_tag), .o_head1_res(lsq_res1),
+                .i_pop3(commit_pop3), .i_pop3_tag(head2_tag), .o_head2_res(lsq_res2),
                 .i_bar_alloc(alloc_bar), .i_bar_tag(alloc_tag), .o_early(lsq_early),
                 .i_match_addr(sb_match_addr), .o_match(lsq_match),
                 .o_xl_req(qx_req), .o_xl_va(qx_va), .o_xl_wr(qx_wr), .i_xl_free(!lx_req), .i_xl_active(x_active),
@@ -1357,6 +1370,9 @@ module core
             // memory op, the one behind it when it is one
             assign lsu_res  = lsq_res0;
             assign lsu_res1 = (head_ctrl.cls == QV_FU_LSU) ? lsq_res1 : lsq_res0;
+            // (W3e) the third's: the queue entry after however many of the two older retirements are memory ops
+            assign lsu_res2 = (head_ctrl.cls == QV_FU_LSU && head1_ctrl.cls == QV_FU_LSU) ? lsq_res2
+                            : (head_ctrl.cls == QV_FU_LSU || head1_ctrl.cls == QV_FU_LSU) ? lsq_res1 : lsq_res0;
             /* verilator lint_off UNUSEDSIGNAL */
             wire   free_unused = eng_free;           // the queue follows the LSU's o_take
             /* verilator lint_on UNUSEDSIGNAL */
@@ -1386,12 +1402,16 @@ module core
                 .o_older0(lsq_older0),
                 .i_pop(commit_pop), .i_pop_tag(head_tag), .o_head_res(lsq_res0),
                 .i_pop2(commit_pop2), .i_pop2_tag(head1_tag), .o_head1_res(lsq_res1),
+                .i_pop3(commit_pop3), .i_pop3_tag(head2_tag), .o_head2_res(lsq_res2),
                 .i_bar_alloc(alloc_bar), .i_bar_tag(alloc_tag),
                 .o_xl_req(qx_req), .o_xl_va(qx_va), .o_xl_wr(qx_wr), .i_xl_free(!(lx_req || lx1_req)),
                 .i_xl_active(x_active), .i_xl_done(x_done), .i_xl_pf(x_pf), .i_xl_af(x_af), .i_xl_ppn(x_ppn)
             );
             assign lsu_res  = lsq_res0;
             assign lsu_res1 = (head_ctrl.cls == QV_FU_LSU) ? lsq_res1 : lsq_res0;
+            // (W3e) the third's: the queue entry after however many of the two older retirements are memory ops
+            assign lsu_res2 = (head_ctrl.cls == QV_FU_LSU && head1_ctrl.cls == QV_FU_LSU) ? lsq_res2
+                            : (head_ctrl.cls == QV_FU_LSU || head1_ctrl.cls == QV_FU_LSU) ? lsq_res1 : lsq_res0;
             /* verilator lint_off UNUSEDSIGNAL */
             wire   free_unused = eng_free;
             /* verilator lint_on UNUSEDSIGNAL */
@@ -1400,8 +1420,10 @@ module core
             assign lsu_free  = eng_free;
             assign lsu_res   = eng_res;
             assign lsu_res1  = eng_res;              // never used: without the queue no memory op retires second
+            assign lsu_res2  = eng_res;              // ... or third
             assign lsq_res0  = '0;
             assign lsq_res1  = '0;
+            assign lsq_res2  = '0;
             assign lsq_early = 1'b0;
             assign lsq_match = 1'b0;
             assign qx_req    = 1'b0;
@@ -1424,11 +1446,11 @@ module core
 
     // ---------------- the store buffer ----------------
     // the store pushed is the head's, or (O4) the second retirement's: a pair posts at most one
-    logic     c_sb_push1;
+    logic     c_sb_push1, c_sb_push2;        // (W3e) ... or the third's: a group posts at most one
     /* verilator lint_off UNUSEDSIGNAL */
     lsu_res_t sb_push_res;                   // only the address, mask and data are pushed
     /* verilator lint_on UNUSEDSIGNAL */
-    assign sb_push_res = c_sb_push1 ? lsu_res1 : lsu_res;
+    assign sb_push_res = c_sb_push2 ? lsu_res2 : c_sb_push1 ? lsu_res1 : lsu_res;
     generate
         if (SB_DEPTH > 0) begin : g_sb
             qv_sb #(.DEPTH(SB_DEPTH), .YIELD_READY(SB_YIELD_READY), .PIPE(SB_PIPE)) sb0 (
@@ -1606,11 +1628,22 @@ module core
     logic [4:0]  c1_rs1_addr, c1_rs2_addr, c1_rd_addr, c1_frd_addr;
     logic [7:0]  c1_mem_rmask, c1_mem_wmask;
     logic        c1_frd_wvalid;
+    // W3e: RVFI channel 2, the third retirement
+    logic [63:0] ch2_order, ch2_rd_wdata, ch2_pc_rdata, ch2_pc_wdata, ch2_mem_addr, ch2_mem_rdata, ch2_mem_wdata;
+    logic [63:0] ch2_frd_wdata;
+    logic [31:0] ch2_insn;
+    logic [4:0]  ch2_rs1_addr, ch2_rs2_addr, ch2_rd_addr, ch2_frd_addr;
+    logic [7:0]  ch2_mem_rmask, ch2_mem_wmask;
+    logic        ch2_frd_wvalid;
     /* verilator lint_on UNUSEDSIGNAL */
     logic        rf2_we;                     // O4: the second retirement's register write (regfile0 port 2)
     logic [4:0]  rf2_sel;
     logic [63:0] rf2_data;
     logic        c_instr_retired2;
+    logic        rf3_we;                     // W3e: the third's (regfile0 port 3)
+    logic [4:0]  rf3_sel;
+    logic [63:0] rf3_data;
+    logic        c_instr_retired3;
 
     // declared ahead of csr_file0, which drives them
     logic [63:0] csr_rdata, mtvec_w, mepc_w;
@@ -1643,6 +1676,19 @@ module core
         .o_rvfi1_mem_rmask(c1_mem_rmask), .o_rvfi1_mem_wmask(c1_mem_wmask), .o_rvfi1_mem_rdata(c1_mem_rdata),
         .o_rvfi1_mem_wdata(c1_mem_wdata), .o_rvfi1_frd_wvalid(c1_frd_wvalid), .o_rvfi1_frd_addr(c1_frd_addr),
         .o_rvfi1_frd_wdata(c1_frd_wdata),
+        .i_head2_valid(head2_valid), .i_head2_entry(head2_entry), .i_head2_tag(head2_tag),
+        .i_head2_ctrl(head2_ctrl), .i_lsu_res2(lsu_res2), .i_lsu_res2_ok(LSQ_DEPTH > 0),
+        .o_commit_pop3(commit_pop3),
+        .o_regfile3_we(rf3_we), .o_regfile3_sel(rf3_sel), .o_regfile3_data(rf3_data),
+        .o_commit3_valid(c3_valid), .o_commit3_rd(c3_rd), .o_commit3_rd_wen(c3_rd_wen),
+        .o_commit3_rd_fp(c3_rd_fp), .o_commit3_tag(c3_tag),
+        .o_instr_retired3(c_instr_retired3), .o_sb_push2(c_sb_push2),
+        .o_rvfi2_order(ch2_order), .o_rvfi2_insn(ch2_insn), .o_rvfi2_rs1_addr(ch2_rs1_addr),
+        .o_rvfi2_rs2_addr(ch2_rs2_addr), .o_rvfi2_rd_addr(ch2_rd_addr), .o_rvfi2_rd_wdata(ch2_rd_wdata),
+        .o_rvfi2_pc_rdata(ch2_pc_rdata), .o_rvfi2_pc_wdata(ch2_pc_wdata), .o_rvfi2_mem_addr(ch2_mem_addr),
+        .o_rvfi2_mem_rmask(ch2_mem_rmask), .o_rvfi2_mem_wmask(ch2_mem_wmask), .o_rvfi2_mem_rdata(ch2_mem_rdata),
+        .o_rvfi2_mem_wdata(ch2_mem_wdata), .o_rvfi2_frd_wvalid(ch2_frd_wvalid), .o_rvfi2_frd_addr(ch2_frd_addr),
+        .o_rvfi2_frd_wdata(ch2_frd_wdata),
         .o_res_valid(res_valid), .o_res_addr(res_addr),
         .o_regfile_we(rf_we), .o_regfile_sel(rf_sel), .o_regfile_data(rf_data),
         .o_commit_valid(c_valid), .o_commit_rd(c_rd), .o_commit_rd_wen(c_rd_wen), .o_commit_tag(c_tag),
@@ -1705,7 +1751,8 @@ module core
         .i_load_gpr_sel(dm_access_active ? i_dm_gpr_sel : rf_sel),
         .i_load_gpr_data(dm_access_active ? i_dm_gpr_wdata : rf_data),
         // (O4) the second retirement's write; nothing retires while the Debug Module has the port
-        .i_load2_gpr(rf2_we), .i_load2_gpr_sel(rf2_sel), .i_load2_gpr_data(rf2_data)
+        .i_load2_gpr(rf2_we), .i_load2_gpr_sel(rf2_sel), .i_load2_gpr_data(rf2_data),
+        .i_load3_gpr(rf3_we), .i_load3_gpr_sel(rf3_sel), .i_load3_gpr_data(rf3_data)
     );
 
 `ifdef RISCV_FORMAL
@@ -1761,6 +1808,9 @@ module core
     /* verilator lint_off UNUSEDSIGNAL */
     wire [63:0] c1_rs1_rdata = (c1_rs1_addr != 5'b0) ? src_a_q[head1_tag[SRCW-1:0]] : 64'b0;
     wire [63:0] c1_rs2_rdata = (c1_rs2_addr != 5'b0) ? src_b_q[head1_tag[SRCW-1:0]] : 64'b0;
+    // (W3e) the third's (read only with COMMIT_W 3)
+    wire [63:0] ch2_rs1_rdata = (ch2_rs1_addr != 5'b0) ? src_a_q[head2_tag[SRCW-1:0]] : 64'b0;
+    wire [63:0] ch2_rs2_rdata = (ch2_rs2_addr != 5'b0) ? src_b_q[head2_tag[SRCW-1:0]] : 64'b0;
     /* verilator lint_on UNUSEDSIGNAL */
 `endif
 
@@ -1797,7 +1847,7 @@ module core
         .i_csr_addr(dm_access_active ? i_dm_csr_addr : c_csr_addr), .o_csr_rdata(csr_rdata),
         .i_csr_we(dm_access_active ? i_dm_csr_we : c_csr_we),
         .i_csr_wdata(dm_access_active ? i_dm_csr_wdata : c_csr_wdata),
-        .i_instr_retired(c_instr_retired), .i_instr_retired2(c_instr_retired2),
+        .i_instr_retired(c_instr_retired), .i_instr_retired2(c_instr_retired2), .i_instr_retired3(c_instr_retired3),
         .i_current_priv(priv),
         .i_mtip(i_mtip), .i_meip(i_meip), .i_seip(i_seip), .i_time(i_time),
         .i_trap_taken(c_trap_taken), .i_trap_cause(c_trap_cause), .i_trap_val(c_trap_val),
@@ -1880,8 +1930,10 @@ module core
             /* verilator lint_off UNUSEDSIGNAL */
             ras_snap_t gs_tsnap;                                           // (its history field only)
             /* verilator lint_on UNUSEDSIGNAL */
-            assign gs_tsnap = rob0.snap_q[(qv_ctl_kind(head_entry.raw) == 2'd0) ? int'(head1_tag) % ROB_DEPTH
-                                                                                : int'(head_tag) % ROB_DEPTH];
+            // (the group's one branch: the head, the second or (W3e) the third retirement)
+            assign gs_tsnap = rob0.snap_q[(qv_ctl_kind(head_entry.raw) != 2'd0) ? int'(head_tag) % ROB_DEPTH
+                                        : (qv_ctl_kind(head1_entry.raw) == 2'd0) ? int'(head2_tag) % ROB_DEPTH
+                                                                                 : int'(head1_tag) % ROB_DEPTH];
             always @(posedge clk)
                 if (!rst && bht_upd_valid && gs_tsnap.gh[GSHARE_H-1:0] != g_gs.gs_hc)
                     $fatal(1, "core: a conditional branch at %h retires with history %h, the committed one is %h",
@@ -1889,9 +1941,9 @@ module core
         end
     endgenerate
     // O4: the width knobs whose paths exist so far (W3r: checked at elaboration, so it holds under synthesis too)
-    if (COMMIT_W < 1 || COMMIT_W > 2 || DISPATCH_W < 1 || DISPATCH_W > 2 || ALU_PORTS < 1 || ALU_PORTS > 2)
+    if (COMMIT_W < 1 || COMMIT_W > 3 || DISPATCH_W < 1 || DISPATCH_W > 2 || ALU_PORTS < 1 || ALU_PORTS > 2)
     begin : g_width_range
-        $error("core: COMMIT_W, DISPATCH_W and ALU_PORTS must be 1 or 2");
+        $error("core: COMMIT_W must be 1 to 3, DISPATCH_W and ALU_PORTS 1 or 2");
     end
     // W3r: qv_pkg's bus functions are written out for its seven buses
     if (MEM_ENGINES < 1 || MEM_ENGINES > 2 || (MEM_ENGINES > 1 && LSQ_DEPTH < 2)) begin : g_mem_range
@@ -2012,6 +2064,50 @@ module core
         assign rvfi_csr_medeleg_rdata[127:64]  = medeleg_w;
         assign rvfi_csr_medeleg_wdata[127:64]  = medeleg_w;
     end
+    // Channel 2 (W3e, COMMIT_W 3): the third retirement of a group, as channel 1.
+    if (COMMIT_W > 2) begin : g_rvfi_ch2
+        assign rvfi_valid[2] = commit_pop3;            assign rvfi_trap[2] = 1'b0;
+        assign rvfi_halt[2]  = 1'b0;                   assign rvfi_intr[2] = 1'b0;
+        assign rvfi_frd_wvalid[2] = ch2_frd_wvalid;
+        assign rvfi_order[191:128] = ch2_order;          assign rvfi_insn[95:64] = ch2_insn;
+        assign rvfi_mode[5:4] = current_priv;          assign rvfi_ixl[5:4] = 2'd2;
+        assign rvfi_rs1_addr[14:10] = ch2_rs1_addr;       assign rvfi_rs2_addr[14:10] = ch2_rs2_addr;
+        assign rvfi_rd_addr[14:10] = ch2_rd_addr;         assign rvfi_frd_addr[14:10] = ch2_frd_addr;
+        assign rvfi_rs1_rdata[191:128] = ch2_rs1_rdata;  assign rvfi_rs2_rdata[191:128] = ch2_rs2_rdata;
+        assign rvfi_rd_wdata[191:128] = ch2_rd_wdata;    assign rvfi_frd_wdata[191:128] = ch2_frd_wdata;
+        assign rvfi_pc_rdata[191:128] = ch2_pc_rdata;    assign rvfi_pc_wdata[191:128] = ch2_pc_wdata;
+        assign rvfi_mem_addr[191:128] = ch2_mem_addr;    assign rvfi_mem_rmask[23:16] = ch2_mem_rmask;
+        assign rvfi_mem_wmask[23:16] = ch2_mem_wmask;    assign rvfi_mem_rdata[191:128] = ch2_mem_rdata;
+        assign rvfi_mem_wdata[191:128] = ch2_mem_wdata;
+        assign rvfi_csr_mepc_rmask[191:128]     = rvfi_csr_mepc_rmask[63:0];
+        assign rvfi_csr_mepc_wmask[191:128]     = rvfi_csr_mepc_wmask[63:0];
+        assign rvfi_csr_mepc_rdata[191:128]     = mepc_w;
+        assign rvfi_csr_mepc_wdata[191:128]     = mepc_w;
+        assign rvfi_csr_mcause_rmask[191:128]   = rvfi_csr_mcause_rmask[63:0];
+        assign rvfi_csr_mcause_wmask[191:128]   = rvfi_csr_mcause_wmask[63:0];
+        assign rvfi_csr_mcause_rdata[191:128]   = mcause_w;
+        assign rvfi_csr_mcause_wdata[191:128]   = mcause_w;
+        assign rvfi_csr_sepc_rmask[191:128]     = rvfi_csr_sepc_rmask[63:0];
+        assign rvfi_csr_sepc_wmask[191:128]     = rvfi_csr_sepc_wmask[63:0];
+        assign rvfi_csr_sepc_rdata[191:128]     = sepc_w;
+        assign rvfi_csr_sepc_wdata[191:128]     = sepc_w;
+        assign rvfi_csr_scause_rmask[191:128]   = rvfi_csr_scause_rmask[63:0];
+        assign rvfi_csr_scause_wmask[191:128]   = rvfi_csr_scause_wmask[63:0];
+        assign rvfi_csr_scause_rdata[191:128]   = scause_w;
+        assign rvfi_csr_scause_wdata[191:128]   = scause_w;
+        assign rvfi_csr_pmpcfg0_rmask[191:128]  = rvfi_csr_pmpcfg0_rmask[63:0];
+        assign rvfi_csr_pmpcfg0_wmask[191:128]  = rvfi_csr_pmpcfg0_wmask[63:0];
+        assign rvfi_csr_pmpcfg0_rdata[191:128]  = pmpcfg0_w;
+        assign rvfi_csr_pmpcfg0_wdata[191:128]  = pmpcfg0_w;
+        assign rvfi_csr_pmpaddr0_rmask[191:128] = rvfi_csr_pmpaddr0_rmask[63:0];
+        assign rvfi_csr_pmpaddr0_wmask[191:128] = rvfi_csr_pmpaddr0_wmask[63:0];
+        assign rvfi_csr_pmpaddr0_rdata[191:128] = pmpaddr0_w;
+        assign rvfi_csr_pmpaddr0_wdata[191:128] = pmpaddr0_w;
+        assign rvfi_csr_medeleg_rmask[191:128]  = rvfi_csr_medeleg_rmask[63:0];
+        assign rvfi_csr_medeleg_wmask[191:128]  = rvfi_csr_medeleg_wmask[63:0];
+        assign rvfi_csr_medeleg_rdata[191:128]  = medeleg_w;
+        assign rvfi_csr_medeleg_wdata[191:128]  = medeleg_w;
+    end
     assign rvfi_any_trap_taken     = trap_taken || interrupt_taken;
 
     // The invariants below are combinational: riscv-formal checks each in every step, on that step's state and
@@ -2119,6 +2215,7 @@ module core
         if (lsu0.killed && lsu0.state_q == 2'd2) assert (lsu0.early_q && !lsu0.store_q && !lsu0.atomic_q);
         // a mispredicted head retires alone (in its kill cycle the entry behind it is a killed one)
         assert (!(commit_pop2 && head_entry.mispredict));
+        assert (!(commit_pop3 && head1_entry.mispredict));             // (W3e) nor the second of a group
         // what the LSU and the divider hold names an entry in the ROB (after a kill too: the killed ones are dropped)
         if (lsu0.state_q == 2'd1 || lsu0.state_q == 2'd2) assert (rob_holds(lsu0.tag_q, rob_h, rob_t));
         if (exu_div0.busy_q) assert (rob_holds(exu_div0.tag_q, rob_h, rob_t));

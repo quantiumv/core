@@ -123,6 +123,12 @@ module qv_rob #(
     output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_head1_tag,
     output qv_pkg::rob_ctrl_t                o_head1_ctrl,
     input  logic                             i_commit_pop2 = 1'b0,
+    // W3e: the entry two behind the head (valid when there are three), and a third pop (with the first two)
+    output logic                             o_head2_valid,
+    output qv_pkg::rob_entry_t               o_head2_entry,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_head2_tag,
+    output qv_pkg::rob_ctrl_t                o_head2_ctrl,
+    input  logic                             i_commit_pop3 = 1'b0,
 
     // (O3) kill everything younger than i_kill_tag; which tags that is
     input  logic                             i_kill = 1'b0,
@@ -180,6 +186,8 @@ module qv_rob #(
     wire [PTR_W-1:0] count = tail_q - head_q;
     assign o_head1_valid = count >= PTR_W'(2);
     wire pop2  = pop && i_commit_pop2 && o_head1_valid;
+    assign o_head2_valid = count >= PTR_W'(3);
+    wire pop3  = pop2 && i_commit_pop3 && o_head2_valid;
 
     // (O3) the killed tags: from the entry after the branch up to the tail, in the ROB's pointer width (a tag with a
     // bit above it is no pointer of this ROB)
@@ -245,7 +253,26 @@ module qv_rob #(
     end
     assign o_head1_ctrl  = ctrl_q[head1_idx];
 
-    wire [PTR_W-1:0] head_next = head_q + PTR_W'(pop) + PTR_W'(pop2);
+    wire [PTR_W-1:0] head2_q   = head_q + PTR_W'(2);
+    wire [IDX_W-1:0] head2_idx = head2_q[IDX_W-1:0];
+    assign o_head2_tag = QV_ROB_TAG_W'(head2_q);
+    always_comb begin
+        o_head2_entry            = '0;
+        o_head2_entry.valid      = o_head2_valid;
+        o_head2_entry.complete   = complete_q[head2_idx];
+        o_head2_entry.pc         = pc_q[head2_idx];
+        o_head2_entry.raw        = raw_q[head2_idx];
+        o_head2_entry.rd         = rd_q[head2_idx];
+        o_head2_entry.rd_wen     = rd_wen_q[head2_idx];
+        o_head2_entry.value      = value_q[head2_idx];
+        o_head2_entry.next_pc    = next_pc_q[head2_idx];
+        o_head2_entry.mispredict = mispredict_q[head2_idx];
+        o_head2_entry.fflags     = fflags_q[head2_idx];
+        o_head2_entry.recovered  = recovered_q[head2_idx];
+    end
+    assign o_head2_ctrl  = ctrl_q[head2_idx];
+
+    wire [PTR_W-1:0] head_next = head_q + PTR_W'(pop) + PTR_W'(pop2) + PTR_W'(pop3);
     wire [IDX_W-1:0] wb_idx    = i_wb.tag[IDX_W-1:0];
     wire [IDX_W-1:0] wb4_idx   = i_wb4.tag[IDX_W-1:0];
 

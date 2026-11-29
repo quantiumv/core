@@ -101,6 +101,10 @@ module qv_lsq #(
     input  logic                             i_pop2 = 1'b0,
     input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_pop2_tag = '0,
     output qv_pkg::lsu_res_t                 o_head1_res,
+    // W3e: the entry two behind the ROB head retires too (with i_pop2); and the third-oldest entry's result
+    input  logic                             i_pop3 = 1'b0,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_pop3_tag = '0,
+    output qv_pkg::lsu_res_t                 o_head2_res,
 
     // early accesses
     input  logic                             i_bar_alloc = 1'b0,   // issue allocates a barrier uop ...
@@ -190,9 +194,16 @@ module qv_lsq #(
     wire [IW-1:0] head1_i = head1_q[IW-1:0];
     wire [IW-1:0] h2_i    = pop ? head1_i : head_i;
     wire pop2 = i_pop2 && !i_flush && (count > (pop ? (IW + 1)'(1) : (IW + 1)'(0))) && (i_pop2_tag == tag_q[h2_i]);
+    // (W3e) and the third, when it is the next memory op after those
+    wire [IW-1:0] head2_i = head_i + IW'(2);
+    wire [IW:0]   n_pop12 = (IW + 1)'(pop) + (IW + 1)'(pop2);
+    wire [IW:0]   h3_q    = head_q + n_pop12;
+    wire [IW-1:0] h3_i    = h3_q[IW-1:0];
+    wire pop3 = i_pop3 && !i_flush && (count > n_pop12) && (i_pop3_tag == tag_q[h3_i]);
 
     assign o_head_res = (copy_q && copy_idx_q == head_i) ? i_eng_res : res_q[head_i];
     assign o_head1_res = (copy_q && copy_idx_q == head1_i) ? i_eng_res : res_q[head1_i];
+    assign o_head2_res = (copy_q && copy_idx_q == head2_i) ? i_eng_res : res_q[head2_i];
 
     // ---------------- barriers ----------------
     wire bar_retire = i_pop && !i_flush;             // the ROB head retires: is it a barrier someone waits for?
@@ -285,7 +296,7 @@ module qv_lsq #(
             end
             if (send) send_q <= send_q + 1'b1;
             if (cmpl) cmpl_q <= cmpl_q + 1'b1;
-            if (pop || pop2) head_q <= head_q + (IW + 1)'(pop) + (IW + 1)'(pop2);
+            if (pop || pop2 || pop3) head_q <= head_q + (IW + 1)'(pop) + (IW + 1)'(pop2) + (IW + 1)'(pop3);
             if (copy_q) res_q[copy_idx_q] <= i_eng_res;
             copy_q     <= cmpl;
             copy_idx_q <= cmpl_i;
@@ -298,7 +309,8 @@ module qv_lsq #(
                 // very cycle leaves nothing to wait for
                 if (i_kill_vec[lbar_tag_q] && !i_bar_alloc) begin
                     lbar_tag_q <= i_kill_tag;
-                    if ((i_pop && i_pop_tag == i_kill_tag) || (i_pop2 && i_pop2_tag == i_kill_tag)) lbar_q <= 1'b0;
+                    if ((i_pop && i_pop_tag == i_kill_tag) || (i_pop2 && i_pop2_tag == i_kill_tag)
+                        || (i_pop3 && i_pop3_tag == i_kill_tag)) lbar_q <= 1'b0;
                 end
             end
         end
@@ -316,6 +328,8 @@ module qv_lsq #(
             $error("qv_lsq: an op retires before it is done");
         if (pop2 && (pop ? head1_q : head_q) == cmpl_q)
             $error("qv_lsq: a second op retires before it is done");
+        if (pop3 && h3_q == cmpl_q)
+            $error("qv_lsq: a third op retires before it is done");
         if (i_kill && (push || i_bar_alloc))
             $error("qv_lsq: a dispatch in a kill cycle");
         for (int i = 0; i < DEPTH; i++)                   // the killed ops are a suffix

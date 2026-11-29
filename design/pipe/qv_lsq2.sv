@@ -95,6 +95,9 @@ module qv_lsq2 #(
     input  logic                             i_pop2 = 1'b0,
     input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_pop2_tag = '0,
     output qv_pkg::lsu_res_t                 o_head1_res,
+    input  logic                             i_pop3 = 1'b0,     // W3e: a third retirement (with i_pop2)
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_pop3_tag = '0,
+    output qv_pkg::lsu_res_t                 o_head2_res,
 
     // barriers
     input  logic                             i_bar_alloc = 1'b0,
@@ -205,6 +208,11 @@ module qv_lsq2 #(
     wire [IW-1:0] head1_i = head_i + 1'b1;
     wire [IW-1:0] h2_i    = pop ? head1_i : head_i;
     wire pop2 = i_pop2 && !i_flush && (count > (pop ? (IW + 1)'(1) : (IW + 1)'(0))) && (i_pop2_tag == tag_q[h2_i]);
+    // (W3e) the third retirement leaves too when it is the next memory op after those
+    wire [IW-1:0] head2_i = head_i + IW'(2);
+    wire [IW:0]   n_pop12 = (IW + 1)'(pop) + (IW + 1)'(pop2);
+    wire [IW-1:0] h3_i    = head_i + n_pop12[IW-1:0];
+    wire pop3 = i_pop3 && !i_flush && (count > n_pop12) && (i_pop3_tag == tag_q[h3_i]);
 
     // an entry's result: the copy of either engine in flight, else what is stored (written out where it is read: a
     // function reading the module's state would not be re-evaluated when that state changes)
@@ -212,6 +220,8 @@ module qv_lsq2 #(
                        : (copy_q[1] && cidx_q[1] == head_i)  ? i_eng1_res : res_q[head_i];
     assign o_head1_res = (copy_q[0] && cidx_q[0] == head1_i) ? i_eng0_res
                        : (copy_q[1] && cidx_q[1] == head1_i) ? i_eng1_res : res_q[head1_i];
+    assign o_head2_res = (copy_q[0] && cidx_q[0] == head2_i) ? i_eng0_res
+                       : (copy_q[1] && cidx_q[1] == head2_i) ? i_eng1_res : res_q[head2_i];
 
     // ---------------- age, barriers, the cross-engine rule ----------------
     wire [IW:0] pos0 = ep_q[0] - head_q;                 // how far each engine's entry is from the head
@@ -222,8 +232,9 @@ module qv_lsq2 #(
     // retirements count (qv_lsq looks at the first only: there such a barrier stays until the next one or a flush)
     wire bar_retire  = i_pop && !i_flush;
     wire bar_retire2 = i_pop2 && !i_flush;
+    wire bar_retire3 = i_pop3 && !i_flush;
     function automatic logic retires(input logic [QV_ROB_TAG_W-1:0] t);
-        return (bar_retire && i_pop_tag == t) || (bar_retire2 && i_pop2_tag == t);
+        return (bar_retire && i_pop_tag == t) || (bar_retire2 && i_pop2_tag == t) || (bar_retire3 && i_pop3_tag == t);
     endfunction
     // the other engine's older op lets this one go early only if it is plain RAM on another dword
     wire x_ok0 = !(ev_q[1] && !older0) || (i_eng1_plain && (i_eng1_addr != i_eng0_addr));
@@ -342,7 +353,7 @@ module qv_lsq2 #(
             if (t0) begin ev_q[0] <= 1'b1; ep_q[0] <= send_q; end
             if (t1) begin ev_q[1] <= 1'b1; ep_q[1] <= e1_s0 ? send_q : send1_q; end
             if (t0 || t1) send_q <= send_q + sends;
-            if (pop || pop2) head_q <= head_q + (IW + 1)'(pop) + (IW + 1)'(pop2);
+            if (pop || pop2 || pop3) head_q <= head_q + (IW + 1)'(pop) + (IW + 1)'(pop2) + (IW + 1)'(pop3);
             if (copy_q[0]) res_q[cidx_q[0]] <= i_eng0_res;
             if (copy_q[1]) res_q[cidx_q[1]] <= i_eng1_res;
             copy_q[0] <= c0;  cidx_q[0] <= ep0_i;
@@ -355,7 +366,8 @@ module qv_lsq2 #(
                 if (ev_q[1] && !t1 && pos1 >= keep) ev_q[1] <= 1'b0;
                 if (i_kill_vec[lbar_tag_q] && !i_bar_alloc) begin
                     lbar_tag_q <= i_kill_tag;
-                    if ((i_pop && i_pop_tag == i_kill_tag) || (i_pop2 && i_pop2_tag == i_kill_tag)) lbar_q <= 1'b0;
+                    if ((i_pop && i_pop_tag == i_kill_tag) || (i_pop2 && i_pop2_tag == i_kill_tag)
+                        || (i_pop3 && i_pop3_tag == i_kill_tag)) lbar_q <= 1'b0;
                 end
             end
         end
@@ -383,6 +395,8 @@ module qv_lsq2 #(
             $error("qv_lsq2: an op retires before it is done");
         if (pop2 && !done_q[h2_i])
             $error("qv_lsq2: a second op retires before it is done");
+        if (pop3 && !done_q[h3_i])
+            $error("qv_lsq2: a third op retires before it is done");
         if (i_kill && (push || i_bar_alloc))
             $error("qv_lsq2: a dispatch in a kill cycle");
         for (int i = 0; i < DEPTH; i++)

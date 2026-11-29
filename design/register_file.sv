@@ -62,7 +62,11 @@ module register_file #(
     // write to the same register in the same cycle. Unconnected, it never writes.
     input logic                         i_load2_gpr = 1'b0,
     input logic [(l2_num_regs - 1):0]   i_load2_gpr_sel = '0,
-    input logic [(`WORD_SIZE - 1):0]    i_load2_gpr_data = '0
+    input logic [(`WORD_SIZE - 1):0]    i_load2_gpr_data = '0,
+    // W3e: a third, for the third retirement of a group (the youngest: it wins over both)
+    input logic                         i_load3_gpr = 1'b0,
+    input logic [(l2_num_regs - 1):0]   i_load3_gpr_sel = '0,
+    input logic [(`WORD_SIZE - 1):0]    i_load3_gpr_data = '0
 );
     /* num_regs general purpose registers, each WORD_SIZE bit wide. */
     logic [(`WORD_SIZE - 1):0]  gp_registers [0:(num_regs - 1)];
@@ -107,6 +111,9 @@ module register_file #(
         if (i_load2_gpr && (i_load2_gpr_sel != 0)) begin: load2_gpr
             gp_registers[i_load2_gpr_sel] <= i_load2_gpr_data;
         end: load2_gpr
+        if (i_load3_gpr && (i_load3_gpr_sel != 0)) begin: load3_gpr
+            gp_registers[i_load3_gpr_sel] <= i_load3_gpr_data;
+        end: load3_gpr
     end: write
 endmodule: register_file
 

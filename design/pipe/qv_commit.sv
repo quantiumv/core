@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 /*
- * qv_commit -- retires the ROB head (and, with COMMIT_W 2, the entry behind it in the same cycle when the pair rule
- * below allows: O4), and owns
+ * qv_commit -- retires the ROB head (and, with COMMIT_W 2 or 3, the entries behind it in the same cycle when the
+ * group rules below allow: O4, W3e), and owns
  * every architectural side effect: the regfile0 write, csr_file0's side
  * channels (CSR read/write, trap, mret, retirement count), the
  * producer-table release back to issue, the architectural PC, redirects,
@@ -87,7 +87,7 @@
  */
 module qv_commit #(
     parameter logic [63:0] RESET_PC = 64'h0,
-    parameter int          COMMIT_W = 1          // O4: 2 retires the entry behind the head in the same cycle when it may
+    parameter int          COMMIT_W = 1          // O4: 2 (W3e: or 3) retire the entries behind the head when they may
 ) (
     input  logic                             clk,
     input  logic                             rst,
@@ -112,6 +112,16 @@ module qv_commit #(
     input  logic                             i_lsu_res1_ok = 1'b0,
     /* verilator lint_on UNUSEDSIGNAL */
     output logic                             o_commit_pop2,
+    // W3e (COMMIT_W 3): the entry two behind the head, likewise (i_lsu_res2: when it is a memory op, its result)
+    input  logic                             i_head2_valid = 1'b0,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  qv_pkg::rob_entry_t               i_head2_entry = '0,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_head2_tag = '0,
+    input  qv_pkg::rob_ctrl_t                i_head2_ctrl = '0,
+    input  qv_pkg::lsu_res_t                 i_lsu_res2 = '0,
+    input  logic                             i_lsu_res2_ok = 1'b0,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic                             o_commit_pop3,
 
     // LR/SC reservation, read by the LSU when an SC becomes the head
     output logic                             o_res_valid,
@@ -123,6 +133,9 @@ module qv_commit #(
     output logic                             o_regfile2_we,     // O4: the second retirement's write (regfile0 port 2)
     output logic [4:0]                       o_regfile2_sel,
     output logic [63:0]                      o_regfile2_data,
+    output logic                             o_regfile3_we,     // W3e: the third's (regfile0 port 3)
+    output logic [4:0]                       o_regfile3_sel,
+    output logic [63:0]                      o_regfile3_data,
 
     output logic                             o_commit_valid,
     output logic [4:0]                       o_commit_rd,
@@ -141,6 +154,12 @@ module qv_commit #(
     output logic                             o_commit2_rd_wen,
     output logic                             o_commit2_rd_fp,
     output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_commit2_tag,
+    // W3e: the third retirement, likewise
+    output logic                             o_commit3_valid,
+    output logic [4:0]                       o_commit3_rd,
+    output logic                             o_commit3_rd_wen,
+    output logic                             o_commit3_rd_fp,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_commit3_tag,
 
     // csr_file0
     output logic [11:0]                      o_csr_addr,
@@ -149,6 +168,7 @@ module qv_commit #(
     output logic [63:0]                      o_csr_wdata,
     output logic                             o_instr_retired,
     output logic                             o_instr_retired2,  // O4: a second retirement this cycle (minstret)
+    output logic                             o_instr_retired3,  // W3e: a third
     output logic                             o_trap_taken,
     output logic [63:0]                      o_trap_cause,
     output logic [63:0]                      o_trap_val,
@@ -215,6 +235,7 @@ module qv_commit #(
     input  logic                             i_sb_empty = 1'b1,
     output logic                             o_sb_push,
     output logic                             o_sb_push1,        // O4: ... and the store pushed is the second retirement's
+    output logic                             o_sb_push2,        // W3e: ... the third's
     // Branch target buffer training, from architectural outcomes only: a retiring branch or jump with its target in
     // the encoding or in a register (not a return), outside a Program Buffer run. taken says whether it went to the
     // target; a conditional branch that fell through removes its own entry; cross: a 32-bit instruction that starts in
@@ -279,7 +300,24 @@ module qv_commit #(
     output logic [63:0]                      o_rvfi1_mem_wdata,
     output logic                             o_rvfi1_frd_wvalid,
     output logic [4:0]                       o_rvfi1_frd_addr,
-    output logic [63:0]                      o_rvfi1_frd_wdata
+    output logic [63:0]                      o_rvfi1_frd_wdata,
+    // W3e: RVFI channel 2, the third retirement (valid: o_commit_pop3), as channel 1
+    output logic [63:0]                      o_rvfi2_order,
+    output logic [31:0]                      o_rvfi2_insn,
+    output logic [4:0]                       o_rvfi2_rs1_addr,
+    output logic [4:0]                       o_rvfi2_rs2_addr,
+    output logic [4:0]                       o_rvfi2_rd_addr,
+    output logic [63:0]                      o_rvfi2_rd_wdata,
+    output logic [63:0]                      o_rvfi2_pc_rdata,
+    output logic [63:0]                      o_rvfi2_pc_wdata,
+    output logic [63:0]                      o_rvfi2_mem_addr,
+    output logic [7:0]                       o_rvfi2_mem_rmask,
+    output logic [7:0]                       o_rvfi2_mem_wmask,
+    output logic [63:0]                      o_rvfi2_mem_rdata,
+    output logic [63:0]                      o_rvfi2_mem_wdata,
+    output logic                             o_rvfi2_frd_wvalid,
+    output logic [4:0]                       o_rvfi2_frd_addr,
+    output logic [63:0]                      o_rvfi2_frd_wdata
 );
     import qv_pkg::*;
 
@@ -362,6 +400,7 @@ module qv_commit #(
     logic [NS-1:0] ret, s_post;
     assign o_sb_push1 = ret[1] && s_post[1];
     assign o_sb_push  = |(ret & s_post);
+    assign o_sb_push2 = ret[2] && s_post[2];
     always_ff @(posedge clk) begin
         if (rst) commit_q <= 1'b0;
         else     commit_q <= commit;
@@ -458,7 +497,7 @@ module qv_commit #(
     rob_ctrl_t  hc0, hc1, hc2;
     lsu_res_t   hr0, hr1, hr2;
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [QV_ROB_TAG_W-1:0] ht1;
+    logic [QV_ROB_TAG_W-1:0] ht1, ht2;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [NS-1:0] hv, hrok;                     // (bit 0, the head's, is not looked at)
     /* verilator lint_on UNUSEDSIGNAL */
@@ -496,13 +535,13 @@ module qv_commit #(
     // memory fault, none of those classes either, its memory result at hand (hrok), and, against every older member
     // (s_grp): at most one posted store a group (and room for it), one branch or jump (the predictors train once),
     // one write of FP state (one FP register write port, one fflags and FS update). The sample point follows the
-    // group, so nothing an interrupt or a halt could take sits between two of its members. Slot 2 is not wired yet:
-    // COMMIT_W is at most 2.
+    // group, so nothing an interrupt or a halt could take sits between two of its members. Slot 2 retires only with
+    // COMMIT_W 3.
     assign he0 = i_head_entry;   assign hc0 = i_head_ctrl;   assign hr0 = i_lsu_res;
     assign he1 = i_head1_entry;  assign hc1 = i_head1_ctrl;  assign hr1 = i_lsu_res1;  assign ht1 = i_head1_tag;
-    assign he2 = '0;             assign hc2 = '0;            assign hr2 = '0;
-    assign hv   = {1'b0, i_head1_valid, i_head_valid};
-    assign hrok = {1'b0, i_lsu_res1_ok, 1'b1};
+    assign he2 = i_head2_entry;  assign hc2 = i_head2_ctrl;  assign hr2 = i_lsu_res2;  assign ht2 = i_head2_tag;
+    assign hv   = {i_head2_valid, i_head1_valid, i_head_valid};
+    assign hrok = {i_lsu_res2_ok, i_lsu_res1_ok, 1'b1};
     logic [NS-1:0] s_fpw, s_stc, s_mp, s_lsu;
     logic [63:0]   s_pc [NS], s_npc [NS];
     /* verilator lint_off UNUSEDSIGNAL */
@@ -556,6 +595,16 @@ module qv_commit #(
     assign o_commit2_rd_wen = he1.rd_wen;
     assign o_commit2_rd_fp  = hc1.rd_fp;
     assign o_commit2_tag    = ht1;
+    assign o_commit_pop3    = ret[2];
+    assign o_instr_retired3 = ret[2];
+    assign o_regfile3_we   = ret[2] && he2.rd_wen && !hc2.rd_fp;
+    assign o_regfile3_sel  = he2.rd;
+    assign o_regfile3_data = he2.value;
+    assign o_commit3_valid  = ret[2];
+    assign o_commit3_rd     = he2.rd;
+    assign o_commit3_rd_wen = he2.rd_wen;
+    assign o_commit3_rd_fp  = hc2.rd_fp;
+    assign o_commit3_tag    = ht2;
 
     // ---------------- LR/SC reservation ----------------
     // Set by a clean LR, to the address it loaded. Cleared by retiring any
@@ -710,6 +759,24 @@ module qv_commit #(
     assign o_rvfi1_mem_wmask  = s_lsu[1] ? hr1.mem_wmask : 8'b0;
     assign o_rvfi1_mem_rdata  = s_lsu[1] ? hr1.mem_rdata : 64'b0;
     assign o_rvfi1_mem_wdata  = s_lsu[1] ? hr1.mem_wdata : 64'b0;
+
+    // channel 2 (W3e): the third retirement, likewise
+    assign o_rvfi2_order      = order_q + 64'd2;
+    assign o_rvfi2_insn       = he2.raw;
+    assign o_rvfi2_rs1_addr   = hc2.rvfi_rs1;
+    assign o_rvfi2_rs2_addr   = hc2.rvfi_rs2;
+    assign o_rvfi2_rd_addr    = (he2.rd_wen && !hc2.rd_fp) ? he2.rd : 5'b0;
+    assign o_rvfi2_rd_wdata   = (he2.rd_wen && !hc2.rd_fp && he2.rd != 5'b0) ? he2.value : 64'b0;
+    assign o_rvfi2_frd_wvalid = ret[2] && he2.rd_wen && hc2.rd_fp;
+    assign o_rvfi2_frd_addr   = (he2.rd_wen && hc2.rd_fp) ? he2.rd : 5'b0;
+    assign o_rvfi2_frd_wdata  = (he2.rd_wen && hc2.rd_fp) ? he2.value : 64'b0;
+    assign o_rvfi2_pc_rdata   = he2.pc;
+    assign o_rvfi2_pc_wdata   = he2.next_pc;
+    assign o_rvfi2_mem_addr   = s_lsu[2] ? hr2.mem_addr  : 64'b0;
+    assign o_rvfi2_mem_rmask  = s_lsu[2] ? hr2.mem_rmask : 8'b0;
+    assign o_rvfi2_mem_wmask  = s_lsu[2] ? hr2.mem_wmask : 8'b0;
+    assign o_rvfi2_mem_rdata  = s_lsu[2] ? hr2.mem_rdata : 64'b0;
+    assign o_rvfi2_mem_wdata  = s_lsu[2] ? hr2.mem_wdata : 64'b0;
 
 `ifndef SYNTHESIS
     // a group is consecutive instructions of the program
