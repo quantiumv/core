@@ -38,6 +38,7 @@
 #   pipe-w2   -> $RVFORMAL/cores/quantiumv_pipe_w2: two retirement channels (O4), with its own checks.cfg
 #   pipe-w3   -> $RVFORMAL/cores/quantiumv_pipe_w3: three retirement channels (W3e), its own checks.cfg and a RAM
 #                window (as pipe-sb), so memory ops retire on channels 1 and 2
+#   pipe-w3f  -> $RVFORMAL/cores/quantiumv_pipe_w3f: pipe-w3 with three dispatches as well (W3f; the small IQ holds 4)
 #
 # A model's folder is quantiumv_ and its name with - as _ (quantiumv for ref); run_sweep.sh and sweep_status.sh
 # name it the same way. Its checks.cfg comes from quantiumv_pipe/ but for pipe-amo, pipe-w2 and pipe-w3 (their own
@@ -58,12 +59,12 @@ case "${1:-}" in
         REF=1
         # the reference's own files (ref_design_files.list) and its macros header, flat in design/ (the cfg lists them)
         FILES="$(grep -E '^verification/reference/' verification/regress/ref_design_files.list) verification/reference/ref_macros.svh" ;;
-    pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3)
+    pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f)
         NAME=quantiumv_pipe                                   # where checks.cfg comes from
-        case "$1" in pipe-amo|pipe-w2|pipe-w3) NAME=quantiumv_${1//-/_} ;; esac
+        case "$1" in pipe-amo|pipe-w2|pipe-w3) NAME=quantiumv_${1//-/_} ;; pipe-w3f) NAME=quantiumv_pipe_w3 ;; esac
         FILES=$(grep -E '^design/(pipe/|decoder\.sv|alu\.sv|c_expand\.sv|csr_file\.sv|register_file\.sv|divider\.sv)' \
                     verification/regress/design_files.list) ;;
-    *) echo "usage: sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3" >&2; exit 2 ;;
+    *) echo "usage: sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f" >&2; exit 2 ;;
 esac
 if [ -n "$REF" ]; then MODEL=quantiumv; else MODEL=quantiumv_${1//-/_}; fi
 
@@ -83,6 +84,11 @@ cp "$REPO/verification/riscv-formal/$NAME/checks.cfg" "$DST/"
 [ "$1" != "pipe-sb" ] || sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=0/' "$DST/checks.cfg"
 [ "$1" != "pipe-dc" ] || sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=1/' "$DST/checks.cfg"
 [ "$1" != "pipe-w3" ] || sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=0/' "$DST/checks.cfg"
+if [ "$1" == "pipe-w3f" ]; then
+    sed -i 's/ -D QV_FORMAL_SMALL/ -D QV_FORMAL_SMALL -D QV_PIPE_PMA_RAM_SIZE=2147483648 -D QV_PIPE_DCACHE=0/' "$DST/checks.cfg"
+    sed -i 's/ -D QV_PIPE_DISPATCH_W=2 / -D QV_PIPE_DISPATCH_W=3 /' "$DST/checks.cfg"
+    grep -q -- "-D QV_PIPE_DISPATCH_W=3 " "$DST/checks.cfg" || { echo "pipe-w3f: no read_slang line took DISPATCH_W 3" >&2; exit 1; }
+fi
 # (O7) every pipelined model keeps the 8-entry package and its 4-bit tags (the wrapper checks it), and pipe-full
 # keeps the station and queue it was proven at, whatever the core's defaults become
 if [ -z "$REF" ]; then

@@ -1,5 +1,5 @@
 #!/bin/bash
-# run_sweep.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3 [-j N] [--only REGEX] [--timeout SECONDS] [--rerun]
+# run_sweep.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f [-j N] [--only REGEX] [--timeout SECONDS] [--rerun]
 #
 # Runs a core's generated riscv-formal checks (see sync_core.sh), N at a
 # time with a 4 s stagger between launches (simultaneous launches killed
@@ -10,8 +10,8 @@ set -u
 RVFORMAL=${RVFORMAL:-$HOME/riscv-formal}
 JOBS=4; ONLY="."; TIMEOUT=7000; RERUN=0
 case "${1:-}" in
-    ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3) ;;
-    *) echo "usage: run_sweep.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3 [-j N] [--only REGEX] [--timeout S] [--rerun]" >&2; exit 2 ;;
+    ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f) ;;
+    *) echo "usage: run_sweep.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f [-j N] [--only REGEX] [--timeout S] [--rerun]" >&2; exit 2 ;;
 esac
 # the model's folder under cores/, as sync_core.sh names it: quantiumv for ref, else quantiumv_ and the model
 if [ "$1" == "ref" ]; then NAME=quantiumv; else NAME=quantiumv_${1//-/_}; fi
