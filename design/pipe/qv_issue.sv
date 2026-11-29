@@ -280,7 +280,7 @@ module qv_issue #(
     /* verilator lint_on UNUSEDSIGNAL */
     wire fp_s0 = touches_fp(i_uop);
     wire fp_s1 = (DISPATCH_W > 1) && touches_fp(i_uop1) && !fp_s0;
-    wire fp_s2 = (DISPATCH_W > 2) && touches_fp(i_uop2) && !fp_s0 && !fp_s1;      // (W3f)
+    wire fp_s2 = (DISPATCH_W > 2) && i_uop2_valid && touches_fp(i_uop2) && !fp_s0 && !fp_s1;      // (W3f)
 
     // (O4c) slot 1's producers: the tables, or slot 0 when slot 0 writes that register (it is being allocated now)
     wire s0_wr_x = i_uop.rd_wen && !i_uop.rd_fp && (i_uop.rd != 5'd0);
