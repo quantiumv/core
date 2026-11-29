@@ -55,6 +55,17 @@ module qv_lsq_tb #(
     logic                    pop3 = 1'b0;              // W3e: a third
     logic [QV_ROB_TAG_W-1:0] pop3_tag = '0;
     lsu_res_t                head2_res;
+    // (W3e) the queue's tags, copied out at constant indices (Icarus reads X off a variable index into a hierarchical
+    // array), for the retirements that carry a stale tag
+    logic [QV_ROB_TAG_W-1:0] dut_tag [DEPTH];
+    logic [QV_ROB_TAG_W-1:0] dut_head_tag;     // the one at the queue's head
+    for (genvar g = 0; g < DEPTH; g++) begin : g_dut_tag
+        assign dut_tag[g] = dut.tag_q[g];
+    end
+    always @* begin
+        dut_head_tag = dut_tag[0];
+        for (int i = 1; i < DEPTH; i++) if (int'(dut.head_i) == i) dut_head_tag = dut_tag[i];
+    end
     logic                    bar_alloc = 1'b0;
     logic [QV_ROB_TAG_W-1:0] bar_tag = '0;
     logic                    early, match;
@@ -533,7 +544,8 @@ module qv_lsq_tb #(
         // ---- random ----
         seen_tags.delete();
         begin
-            int n_pops, n_flush, n_pairs, n_kill, n_killed, n_triples, m3;
+            int n_pops, n_flush, n_pairs, n_kill, n_killed, n_triples, m3, n_stale, n_stale3, n_empty, n_unk;
+            logic stale_now;
             int kidx;
             n_pops = 0; n_flush = 0; n_pairs = 0; n_kill = 0; n_killed = 0;
             for (int k = 0; k < 4000; k++) begin
@@ -549,7 +561,11 @@ module qv_lsq_tb #(
                     kill_tag = q_tag[kidx] - 1'b1;                // the ROB entry before the first killed one
                     for (int i = kidx; i < q_tag.size(); i++) kill_vec[q_tag[i]] = 1'b1;
                 end
-                if (!kill && free && $urandom_range(0, 2) != 0) begin
+                // (W3e) the stale-tag case below: decided first, with no dispatch in its cycle
+                stale_now = (q_tag.size() == 0) && !kill && $urandom_range(0, 1) && !$isunknown(dut_head_tag);
+                if (q_tag.size() == 0) n_empty++;
+                if (q_tag.size() == 0 && $isunknown(dut_head_tag)) n_unk++;
+                if (!kill && free && !stale_now && $urandom_range(0, 2) != 0) begin
                     present(t0, a0);
                     q_tag.push_back(t0); q_a.push_back(a0); q_done.push_back(-1);
                 end
@@ -569,8 +585,20 @@ module qv_lsq_tb #(
                     pop = 1'b1; pop_tag = not_queued(2);          // two retirements, neither a memory op
                     pop2 = 1'b1; pop2_tag = not_queued(1);
                 end
+                // (W3e) with the queue empty, retirements that are no memory op, the second or the third with the
+                // stale tag at the queue's head (an entry popped long ago, its tag reused by the ROB): the queue
+                // must not pop on it
+                if (stale_now && !pop) begin
+                    pop = 1'b1; pop_tag = not_queued(2);
+                    pop2 = 1'b1;
+                    if ($urandom_range(0, 1)) begin
+                        pop2_tag = dut_head_tag; n_stale++;
+                    end else begin
+                        pop2_tag = not_queued(1); pop3 = 1'b1; pop3_tag = dut_head_tag; n_stale3++;
+                    end
+                end
                 // (W3e) a third retirement behind those two: the next memory op after them, or no memory op
-                if (pop2 && $urandom_range(0, 1) == 0) begin
+                if (pop2 && !pop3 && $urandom_range(0, 1) == 0) begin
                     int m;
                     m = (q_tag.size() > 0 && pop_tag == q_tag[0]) ? 1 : 0;
                     m += (q_tag.size() > m && pop2_tag == q_tag[m]) ? 1 : 0;
@@ -649,6 +677,9 @@ module qv_lsq_tb #(
             $display("qv_lsq_tb: random: %0d retirements checked, %0d flushes, %0d ops taken by the engine, %0d pairs, %0d triples",
                      n_pops, n_flush, seen_tags.size(), n_pairs, n_triples);
             check("random: memory ops retired third", b(n_triples > 0), 64'd1);
+            $display("qv_lsq_tb: random: %0d stale-tag seconds, %0d stale-tag thirds (%0d cycles empty, %0d unknown)",
+                     n_stale, n_stale3, n_empty, n_unk);
+            check("random: stale-tag retirements", b(n_stale > 0 && n_stale3 > 0), 64'd1);
             check("random: retirements happened", b(n_pops > 500), 64'd1);
             check("random: flushes happened", b(n_flush > 5), 64'd1);
             check("random: pairs happened", b(n_pairs > 20), 64'd1);

@@ -268,6 +268,9 @@ module qv_lsq2_tb #(
                 // (W3e) and the one behind that, a memory op too
                 if (pop2 && r_tag.size() > 2 && r_mem[2] && r_done[2] >= 0 && cyc > r_done[2] && $urandom_range(0, 1))
                     begin pop3 = 1'b1; pop3_tag = r_tag[2]; end
+                // (W3e) or a third that is no memory op
+                if (pop2 && r_tag.size() > 2 && !r_mem[2] && $urandom_range(0, 1))
+                    begin pop3 = 1'b1; pop3_tag = r_tag[2]; end
             end
             if (kill && pop2 && kidx <= 1) pop2 = 1'b0;
             if (!pop2 || (kill && kidx <= 2)) pop3 = 1'b0;
@@ -377,7 +380,7 @@ module qv_lsq2_tb #(
                     n_pairs++;
                 end
                 // (W3e) the third: the queue entry after however many of the two older ones are memory ops
-                if (pop && pop2 && pop3) begin
+                if (pop && pop2 && pop3 && r_mem[2]) begin
                     check("a third retirement reads its own", r_mem[0] ? head2_res.tval : head1_res.tval,
                           exp_tval(r_tag[2], r_a[2]));
                     n_triples++;
