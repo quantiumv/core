@@ -38,8 +38,8 @@
   },
   {
    "name": "the second pop not counted",
-   "old": "wire [CNT_W-1:0] n_pop  = CNT_W'(pop) + CNT_W'(pop2);",
-   "new": "wire [CNT_W-1:0] n_pop  = CNT_W'(pop);"
+   "old": "wire [CNT_W-1:0] n_pop  = CNT_W'(pop) + CNT_W'(pop2) + CNT_W'(pop3);",
+   "new": "wire [CNT_W-1:0] n_pop  = CNT_W'(pop) + CNT_W'(pop3);"
   },
   {
    "name": "the read pointer steps one on a second pop",
