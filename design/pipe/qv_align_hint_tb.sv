@@ -24,13 +24,16 @@
  *     of the queue); one it has not is predicted by the static rule or a hint;
  *   - the number of instructions that come out grows.
  * Without hints the same checks are the static prediction's. Runs with ONE_OK off and on, and with random
- * consumer backpressure.
+ * consumer backpressure. (W3f) With THREE the aligner sends out a third instruction a cycle into the queue's third
+ * push; three can use up both window entries without confirming the second one's hint, and the aligner must then send
+ * fetch back to that entry's successor (here, as everywhere, a missed redirect is a wrong next pc).
  */
 `include "riscv_encode.sv"
 
 module qv_align_hint_tb #(
     parameter bit ONE_OK = 1'b0,
-    parameter bit WIN    = 1'b0         // (O8b) qv_align2, with the entry behind the head in its window
+    parameter bit WIN    = 1'b0,        // (O8b) qv_align2, with the entry behind the head in its window
+    parameter bit THREE  = 1'b0         // (W3f) ... and its third slot (with WIN)
 );
     import qv_pkg::*;
 
@@ -58,6 +61,8 @@ module qv_align_hint_tb #(
     logic        buf_pop;
     logic        p0_valid, p1_valid, push_ready, push_ready1;
     fe_instr_t   p0_data, p1_data;
+    logic        p2_valid, push_ready3;          // (THREE) the third slot
+    fe_instr_t   p2_data;
     logic        fe_redir;
     logic [63:0] fe_redir_pc;
     logic        flush = 1'b0;
@@ -65,17 +70,26 @@ module qv_align_hint_tb #(
     logic [W-1:0] head_bits;
     fe_instr_t   head;
     int          pop_pct = 100;
-    logic        pop_roll;
-    always @(negedge clk) pop_roll = ($urandom % 100) < pop_pct;
-    wire         pop = head_valid && pop_roll;
+    logic        pop_roll, pop2_roll, pop3_roll;
+    always @(negedge clk) begin
+        pop_roll  = ($urandom % 100) < pop_pct;
+        pop2_roll = THREE && (($urandom % 100) < pop_pct);     // (THREE) the consumer takes up to three a cycle
+        pop3_roll = THREE && (($urandom % 100) < pop_pct);
+    end
+    logic         head1_valid, head2_valid;
+    logic [W-1:0] head1_bits, head2_bits;
+    wire         pop  = head_valid && pop_roll;
+    wire         pop2 = pop && head1_valid && pop2_roll;
+    wire         pop3 = pop2 && head2_valid && pop3_roll;
     assign head = fe_instr_t'(head_bits);
 
     logic        ras_has1;
-    logic [1:0]  ras_op0, ras_op1;
-    logic [63:0] ras_a0, ras_a1, ras_top;
+    logic [1:0]  ras_op0, ras_op1, ras_op2;
+    logic [63:0] ras_a0, ras_a1, ras_a2, ras_top;
     qv_ras #(.DEPTH(RAS_DEPTH)) ras0 (
         .clk(clk), .rst(rst),
         .i_sp_op0(ras_op0), .i_sp_addr0(ras_a0), .i_sp_op1(ras_op1), .i_sp_addr1(ras_a1),
+        .i_sp_op2(ras_op2), .i_sp_addr2(ras_a2),
         .i_cm_push(1'b0), .i_cm_addr(64'b0), .i_cm_pop(1'b0), .i_flush(flush),
         .o_top(ras_top), .o_has1(ras_has1)
     );
@@ -99,7 +113,7 @@ module qv_align_hint_tb #(
     logic [1:0]  buf1_hoff;
     generate
         if (WIN) begin : g_win
-            qv_align2 #(.ONE_OK(ONE_OK)) align0 (
+            qv_align2 #(.ONE_OK(ONE_OK), .THREE(THREE)) align0 (
                 .clk(clk), .rst(rst), .i_flush(flush),
                 .i_buf_valid(buf_valid), .i_buf_pc(buf_pc), .i_buf_data(buf_data), .i_buf_err(buf_err),
                 .i_buf_hint(buf_hint), .i_buf_hoff(buf_hoff), .i_buf_hx(buf_hx), .i_buf_htgt(buf_htgt),
@@ -112,9 +126,11 @@ module qv_align_hint_tb #(
                 .i_bht_taken1(bht_taken1), .i_bht_pknown(bht_pknown), .i_bht_ptaken(bht_ptaken),
                 .i_ras_top(ras_top), .i_ras_has1(ras_has1),
                 .o_ras_op0(ras_op0), .o_ras_addr0(ras_a0), .o_ras_op1(ras_op1), .o_ras_addr1(ras_a1),
+                .o_ras_op2(ras_op2), .o_ras_addr2(ras_a2),
                 .o_push0_valid(p0_valid), .o_push0_data(p0_data),
                 .o_push1_valid(p1_valid), .o_push1_data(p1_data),
                 .i_push_ready(push_ready), .i_push_ready1(push_ready1),
+                .o_push2_valid(p2_valid), .o_push2_data(p2_data), .i_push_ready3(push_ready3),
                 .o_redirect_valid(fe_redir), .o_redirect_pc(fe_redir_pc)
             );
         end else begin : g_align
@@ -134,6 +150,10 @@ module qv_align_hint_tb #(
             );
             assign buf_pop2  = 1'b0;
             assign bht_base1 = 64'b0;
+            assign p2_valid  = 1'b0;
+            assign p2_data   = '0;
+            assign ras_op2   = 2'b00;
+            assign ras_a2    = 64'b0;
         end
     endgenerate
 
@@ -143,7 +163,10 @@ module qv_align_hint_tb #(
         .i_push1_valid(p1_valid), .i_push1_data(p1_data),
         .o_push_ready(push_ready), .o_push_ready1(push_ready1),
         .o_head_valid(head_valid), .o_head_data(head_bits),
-        .i_pop(pop)
+        .i_pop(pop),
+        .o_head1_valid(head1_valid), .o_head1_data(head1_bits), .i_pop2(pop2),
+        .i_push2_valid(p2_valid), .i_push2_data(p2_data), .o_push_ready3(push_ready3),
+        .o_head2_valid(head2_valid), .o_head2_data(head2_bits), .i_pop3(pop3)
     );
 
     // ---------------- the program ----------------
@@ -394,7 +417,7 @@ module qv_align_hint_tb #(
         hwi = int'(i.pc[11:1]);
         // the lookups are of the right addresses: the head dword for what starts in it (with WIN, the dword behind it for
         // what starts there), the pending pc for a crossing instruction
-        in_next = WIN && buf1_valid && (i.pc[63:3] == buf1_pc[63:3]) && (i.pc[63:3] != buf_pc[63:3]);
+        in_next = WIN && buf1_valid && !buf_hint && (i.pc[63:3] == buf1_pc[63:3]) && (i.pc[63:3] != buf_pc[63:3]);
         if (i.pc[63:3] != buf_pc[63:3] && !in_next && bht_ppc !== i.pc) begin
             bht_errs++; $display("HINT_TB: %s: the pending lookup is of %h, the instruction is at %h", slot, bht_ppc, i.pc);
         end
@@ -433,16 +456,34 @@ module qv_align_hint_tb #(
     // (WIN) the window at work: pairs whose second instruction starts in the next dword, and crossing instructions
     // that go out in the same cycle as the instruction before them
     int n_pair_next = 0, n_pair_cross = 0;
+    // (THREE) groups of three, the third one in the next dword, and the redirect for the next entry's hint that no
+    // instruction of a group that used up both entries confirmed
+    int n_trip = 0, n_trip_next = 0, n_hint8 = 0, n_ord_errs = 0;
     always @(posedge clk) begin
         if (!rst && !flush && !restart && p0_valid && p1_valid) begin
             if (p0_data.pc[63:3] == buf_pc[63:3] && p1_data.pc[63:3] == buf_pc[63:3] + 61'd1) n_pair_next++;
             if (!p1_data.rvc && p1_data.pc[2:1] == 2'b11) n_pair_cross++;
         end
+        if (!rst && !flush && !restart && p2_valid) begin
+            n_trip++;
+            if (p2_data.pc[63:3] != buf_pc[63:3]) n_trip_next++;
+            if (!p1_valid || p1_data.pred_taken || p2_data.pc != p1_data.pc + (p1_data.rvc ? 64'd2 : 64'd4)) begin
+                n_ord_errs++; $display("HINT_TB: slot 2 at %h does not follow slot 1 at %h (valid %b, taken %b)", p2_data.pc,
+                                       p1_data.pc, p1_valid, p1_data.pred_taken);
+            end
+        end
     end
+    generate
+        if (WIN) begin : g_h8
+            always @(posedge clk)
+                if (!rst && !flush && !restart && fe_redir && g_win.align0.hint_redir && g_win.align0.cur == 4'd8) n_hint8++;
+        end
+    endgenerate
     always @(posedge clk) begin
         if (!rst && !flush && !restart) begin
             if (p0_valid) check_bht(p0_data, "slot 0");
             if (p1_valid) check_bht(p1_data, "slot 1");
+            if (p2_valid) check_bht(p2_data, "slot 2");
         end
     end
     // a branch taken by its hint is not redirected on: fetch is already at its target
@@ -457,6 +498,7 @@ module qv_align_hint_tb #(
         if (!rst && !flush && !restart) begin
             if (p0_valid) count_hint_taken(p0_data);
             if (p1_valid) count_hint_taken(p1_data);
+            if (p2_valid) count_hint_taken(p2_data);
         end
     end
     // a hint is taken up on exactly its own instruction: one predicted taken with no redirect had a hint for it, and a
@@ -471,7 +513,7 @@ module qv_align_hint_tb #(
         hwi     = int'(i.pc[11:1]);
         xing   = !i.rvc && (i.pc[2:1] == 2'b11);
         in_head = (i.pc[63:3] == buf_pc[63:3]);
-        in_next = WIN && buf1_valid && (i.pc[63:3] == buf1_pc[63:3]) && !in_head;
+        in_next = WIN && buf1_valid && !buf_hint && (i.pc[63:3] == buf1_pc[63:3]) && !in_head;
         hh = 1'b0;
         ht = '0;
         if (xing && in_head) begin
@@ -496,6 +538,7 @@ module qv_align_hint_tb #(
         if (!rst && !flush && !restart) begin
             if (p0_valid) check_hint_use(p0_data, "slot 0");
             if (p1_valid) check_hint_use(p1_data, "slot 1");
+            if (p2_valid) check_hint_use(p2_data, "slot 2");
         end
     end
     // training: a random outcome for every conditional branch that comes out of the queue (biased per branch)
@@ -516,65 +559,70 @@ module qv_align_hint_tb #(
     int          n_ret = 0;
     int          popped = 0, errs = 0;
     int          n_fwd = 0, n_jalr = 0, n_cross = 0;       // taken predictions only a hint can make: forward branch, JALR, crossing
+    task automatic consume(input fe_instr_t h);
+        int hwi, len;
+        logic [31:0] raw;
+        hwi = int'(h.pc[11:1]);
+        len = (mem[hwi][1:0] == 2'b11) ? 4 : 2;
+        raw = (len == 4) ? {mem[hwi + 1], mem[hwi]} : {16'b0, mem[hwi]};
+        popped++;
+        if (h.pc !== exp_pc) begin
+            errs++; $display("HINT_TB: pc %h expected %h at t=%0t", h.pc, exp_pc, $time);
+        end
+        if (h.raw !== raw || h.rvc !== (len == 2)) begin
+            errs++; $display("HINT_TB: bits at %h are %h (rvc %b), image has %h", h.pc, h.raw, h.rvc, raw);
+        end
+        if (kind_at[hwi] == 3'd4) begin
+            // a return: predicted to the stack's top, or not at all when the stack is empty
+            if (m_ras_n > 0) begin
+                n_ret++;
+                if (!h.pred_taken || h.pred_tgt !== m_ras[0]) begin
+                    errs++; $display("HINT_TB: return at %h predicted %b to %h, the stack's top is %h", h.pc, h.pred_taken, h.pred_tgt, m_ras[0]);
+                end
+            end else if (h.pred_taken) begin
+                errs++; $display("HINT_TB: return at %h predicted taken with an empty stack", h.pc);
+            end
+            if (m_ras_n > 0) begin
+                for (int i = 0; i < RAS_DEPTH - 1; i++) m_ras[i] = m_ras[i+1];
+                m_ras_n--;
+            end
+        end else if (call_at[hwi]) begin
+            for (int i = RAS_DEPTH - 1; i > 0; i--) m_ras[i] = m_ras[i-1];
+            m_ras[0] = h.pc + 64'(len);
+            if (m_ras_n < RAS_DEPTH) m_ras_n++;
+        end
+        if (h.pred_taken && kind_at[hwi] != 3'd4) begin
+            if (kind_at[hwi] < 3'd2) begin
+                errs++; $display("HINT_TB: predicted taken on a non-branch at %h (kind %0d)", h.pc, kind_at[hwi]);
+            end
+            if (kind_at[hwi] == 3'd2 && h.pred_tgt !== tgt_at[hwi]) begin
+                errs++; $display("HINT_TB: direct branch at %h predicted to %h, its target is %h", h.pc, h.pred_tgt, tgt_at[hwi]);
+            end
+        end else if (jal_at[hwi]) begin
+            errs++; $display("HINT_TB: JAL at %h not predicted taken", h.pc);
+        end
+        if (h.pred_taken && !jal_at[hwi]) begin
+            if (kind_at[hwi] == 3'd3) begin
+                n_jalr++;
+                if (len == 4 && h.pc[2:1] == 2'b11) n_cross++;
+            end else if (kind_at[hwi] == 3'd2 && h.pred_tgt > h.pc) begin
+                n_fwd++;
+            end
+        end
+        exp_pc    = h.pred_taken ? h.pred_tgt : h.pc + 64'(len);
+        exp_first = 1'b0;
+    endtask
     always @(posedge clk) begin
         if (rst) begin
-            exp_first <= 1'b1;
+            exp_first = 1'b1;
         end else if (restart || flush) begin
-            exp_first <= 1'b1;
-            exp_pc    <= restart_pc;
+            exp_first = 1'b1;
+            exp_pc    = restart_pc;
             m_ras_n   = 0;
-        end else if (pop && head_valid) begin
-            int hwi, len;
-            logic [31:0] raw;
-            hwi = int'(head.pc[11:1]);
-            len = (mem[hwi][1:0] == 2'b11) ? 4 : 2;
-            raw = (len == 4) ? {mem[hwi + 1], mem[hwi]} : {16'b0, mem[hwi]};
-            popped <= popped + 1;
-            if (head.pc !== exp_pc) begin
-                errs++; $display("HINT_TB: pc %h expected %h at t=%0t", head.pc, exp_pc, $time);
-            end
-            if (head.raw !== raw || head.rvc !== (len == 2)) begin
-                errs++; $display("HINT_TB: bits at %h are %h (rvc %b), image has %h", head.pc, head.raw, head.rvc, raw);
-            end
-            if (kind_at[hwi] == 3'd4) begin
-                // a return: predicted to the stack's top, or not at all when the stack is empty
-                if (m_ras_n > 0) begin
-                    n_ret++;
-                    if (!head.pred_taken || head.pred_tgt !== m_ras[0]) begin
-                        errs++; $display("HINT_TB: return at %h predicted %b to %h, the stack's top is %h", head.pc, head.pred_taken, head.pred_tgt, m_ras[0]);
-                    end
-                end else if (head.pred_taken) begin
-                    errs++; $display("HINT_TB: return at %h predicted taken with an empty stack", head.pc);
-                end
-                if (m_ras_n > 0) begin
-                    for (int i = 0; i < RAS_DEPTH - 1; i++) m_ras[i] = m_ras[i+1];
-                    m_ras_n--;
-                end
-            end else if (call_at[hwi]) begin
-                for (int i = RAS_DEPTH - 1; i > 0; i--) m_ras[i] = m_ras[i-1];
-                m_ras[0] = head.pc + 64'(len);
-                if (m_ras_n < RAS_DEPTH) m_ras_n++;
-            end
-            if (head.pred_taken && kind_at[hwi] != 3'd4) begin
-                if (kind_at[hwi] < 3'd2) begin
-                    errs++; $display("HINT_TB: predicted taken on a non-branch at %h (kind %0d)", head.pc, kind_at[hwi]);
-                end
-                if (kind_at[hwi] == 3'd2 && head.pred_tgt !== tgt_at[hwi]) begin
-                    errs++; $display("HINT_TB: direct branch at %h predicted to %h, its target is %h", head.pc, head.pred_tgt, tgt_at[hwi]);
-                end
-            end else if (jal_at[hwi]) begin
-                errs++; $display("HINT_TB: JAL at %h not predicted taken", head.pc);
-            end
-            if (head.pred_taken && !jal_at[hwi]) begin
-                if (kind_at[hwi] == 3'd3) begin
-                    n_jalr++;
-                    if (len == 4 && head.pc[2:1] == 2'b11) n_cross++;
-                end else if (kind_at[hwi] == 3'd2 && head.pred_tgt > head.pc) begin
-                    n_fwd++;
-                end
-            end
-            exp_pc    <= head.pred_taken ? head.pred_tgt : head.pc + 64'(len);
-            exp_first <= 1'b0;
+        end else begin
+            if (pop)  consume(head);
+            if (pop2) consume(fe_instr_t'(head1_bits));
+            if (pop3) consume(fe_instr_t'(head2_bits));
         end
     end
 
@@ -653,6 +701,16 @@ module qv_align_hint_tb #(
                      n_pair_next, n_pair_cross);
         end else begin
             check("one dword at a time: no pair across a dword boundary", 64'(n_pair_next), 64'd0);
+        end
+        check("slot 2 follows slot 1", 64'(n_ord_errs), 64'd0);
+        if (THREE) begin
+            check("groups of three went out", 64'(n_trip > 2000), 64'd1);
+            check("... with the third in the next dword", 64'(n_trip_next > 500), 64'd1);
+            check("the next entry's unconfirmed hint, both entries used up, sent fetch back", 64'(n_hint8 > 20), 64'd1);
+            $display("qv_align_hint_tb (THREE): %0d groups of three, %0d with the third in the next dword, %0d redirects for the next entry's hint",
+                     n_trip, n_trip_next, n_hint8);
+        end else begin
+            check("no third slot without THREE", 64'(n_trip + n_hint8), 64'd0);
         end
         $display("");
         $display("qv_align_hint_tb: %0d passed, %0d failed", pass_count, fail_count);
