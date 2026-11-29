@@ -52,6 +52,9 @@ module qv_lsq_tb #(
     logic                    pop2 = 1'b0;              // O4: a second retirement in the same cycle
     logic [QV_ROB_TAG_W-1:0] pop2_tag = '0;
     lsu_res_t                head1_res;
+    logic                    pop3 = 1'b0;              // W3e: a third
+    logic [QV_ROB_TAG_W-1:0] pop3_tag = '0;
+    lsu_res_t                head2_res;
     logic                    bar_alloc = 1'b0;
     logic [QV_ROB_TAG_W-1:0] bar_tag = '0;
     logic                    early, match;
@@ -74,6 +77,7 @@ module qv_lsq_tb #(
         .o_eng_req(eng_req), .i_eng_take(e_take), .i_eng_wb(eng_wb), .i_eng_res(eng_res),
         .i_pop(pop), .i_pop_tag(pop_tag), .o_head_res(head_res),
         .i_pop2(pop2), .i_pop2_tag(pop2_tag), .o_head1_res(head1_res),
+        .i_pop3(pop3), .i_pop3_tag(pop3_tag), .o_head2_res(head2_res),
         .i_bar_alloc(bar_alloc), .i_bar_tag(bar_tag), .o_early(early), .i_match_addr(match_addr), .o_match(match),
         .o_xl_req(xl_req), .o_xl_va(xl_va), .o_xl_wr(xl_wr), .i_xl_free(xl_free || (xl_free_on_take && e_take)),
         .i_xl_active(1'b1),
@@ -529,12 +533,13 @@ module qv_lsq_tb #(
         // ---- random ----
         seen_tags.delete();
         begin
-            int n_pops, n_flush, n_pairs, n_kill, n_killed;
+            int n_pops, n_flush, n_pairs, n_kill, n_killed, n_triples, m3;
             int kidx;
             n_pops = 0; n_flush = 0; n_pairs = 0; n_kill = 0; n_killed = 0;
             for (int k = 0; k < 4000; k++) begin
                 // drive this cycle's inputs
-                idle(); pop = 1'b0; pop2 = 1'b0; flush = 1'b0; kill = 1'b0; kill_vec = '0;
+                idle(); pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0; flush = 1'b0; kill = 1'b0; kill_vec = '0;
+                m3 = -1;
                 e_lat = $urandom_range(0, 3);
                 // (O3) a kill of the youngest ops, from a random one on (no dispatch in its cycle)
                 kidx = -1;
@@ -564,11 +569,24 @@ module qv_lsq_tb #(
                     pop = 1'b1; pop_tag = not_queued(2);          // two retirements, neither a memory op
                     pop2 = 1'b1; pop2_tag = not_queued(1);
                 end
+                // (W3e) a third retirement behind those two: the next memory op after them, or no memory op
+                if (pop2 && $urandom_range(0, 1) == 0) begin
+                    int m;
+                    m = (q_tag.size() > 0 && pop_tag == q_tag[0]) ? 1 : 0;
+                    m += (q_tag.size() > m && pop2_tag == q_tag[m]) ? 1 : 0;
+                    pop3 = 1'b1;
+                    if (q_tag.size() > m && q_done[m] >= 0 && cyc > q_done[m] && $urandom_range(0, 2) != 0) begin
+                        pop3_tag = q_tag[m]; m3 = m;
+                    end else begin
+                        pop3_tag = not_queued(3);
+                    end
+                end
                 if (!kill && $urandom_range(0, 199) == 0) flush = 1'b1;
                 // (a killed op never retires: the ROB retires only what is older than the branch)
                 if (kill && pop && q_tag.size() > 0 && pop_tag == q_tag[0] && kidx == 0) begin pop = 1'b0; pop2 = 1'b0; end
                 if (kill && pop2 && q_tag.size() > 1 && pop2_tag == q_tag[1] && kidx <= 1) pop2 = 1'b0;
                 if (kill && pop2 && pop2_tag == q_tag[0] && kidx == 0) pop2 = 1'b0;
+                if (!pop2 || (kill && m3 >= 0 && m3 >= kidx)) begin pop3 = 1'b0; m3 = -1; end
                 #1;
                 if (kill) check("random: a killed op is not offered to the engine",
                                 b(eng_req.valid && kill_vec[eng_req.tag]), 64'd0);
@@ -588,6 +606,15 @@ module qv_lsq_tb #(
                     check("random: a second retirement reads its own op's result (the head)",
                           head_res.tval, exp_tval(q_tag[0], q_a[0]));
                     n_pairs++;
+                end
+                if (pop3 && m3 >= 0 && !flush) begin
+                    check("random: a third retirement reads its own op's result",
+                          (m3 == 0) ? head_res.tval : (m3 == 1) ? head1_res.tval : head2_res.tval,
+                          exp_tval(q_tag[m3], q_a[m3]));
+                    check("random: ... all of it",
+                          (m3 == 0) ? head_res.mem_addr : (m3 == 1) ? head1_res.mem_addr : head2_res.mem_addr,
+                          exp_maddr(q_tag[m3], q_a[m3]));
+                    n_triples++;
                 end
                 @(posedge clk);
                 // what that edge did, to the model
@@ -612,12 +639,16 @@ module qv_lsq_tb #(
                     if (pop2 && q_tag.size() > 0 && pop2_tag == q_tag[0]) begin
                         void'(q_tag.pop_front()); void'(q_a.pop_front()); void'(q_done.pop_front());
                     end
+                    if (pop3 && q_tag.size() > 0 && pop3_tag == q_tag[0]) begin
+                        void'(q_tag.pop_front()); void'(q_a.pop_front()); void'(q_done.pop_front());
+                    end
                 end
                 #1;
             end
-            idle(); pop = 1'b0; pop2 = 1'b0; flush = 1'b0;
-            $display("qv_lsq_tb: random: %0d retirements checked, %0d flushes, %0d ops taken by the engine, %0d pairs",
-                     n_pops, n_flush, seen_tags.size(), n_pairs);
+            idle(); pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0; flush = 1'b0;
+            $display("qv_lsq_tb: random: %0d retirements checked, %0d flushes, %0d ops taken by the engine, %0d pairs, %0d triples",
+                     n_pops, n_flush, seen_tags.size(), n_pairs, n_triples);
+            check("random: memory ops retired third", b(n_triples > 0), 64'd1);
             check("random: retirements happened", b(n_pops > 500), 64'd1);
             check("random: flushes happened", b(n_flush > 5), 64'd1);
             check("random: pairs happened", b(n_pairs > 20), 64'd1);

@@ -68,6 +68,9 @@ module qv_lsq2_tb #(
     logic                    pop = 1'b0, pop2 = 1'b0;
     logic [QV_ROB_TAG_W-1:0] pop_tag = '0, pop2_tag = '0;
     lsu_res_t                head_res, head1_res;
+    logic                    pop3 = 1'b0;               // W3e: a third retirement
+    logic [QV_ROB_TAG_W-1:0] pop3_tag = '0;
+    lsu_res_t                head2_res;
     logic                    bar_alloc = 1'b0;
     logic [QV_ROB_TAG_W-1:0] bar_tag = '0;
     logic                    kill = 1'b0;
@@ -108,6 +111,7 @@ module qv_lsq2_tb #(
         .o_eng0_xl(exl0), .o_eng0_ppn(eppn0), .o_eng1_xl(exl1), .o_eng1_ppn(eppn1), .o_older0(older0),
         .i_pop(pop), .i_pop_tag(pop_tag), .o_head_res(head_res),
         .i_pop2(pop2), .i_pop2_tag(pop2_tag), .o_head1_res(head1_res),
+        .i_pop3(pop3), .i_pop3_tag(pop3_tag), .o_head2_res(head2_res),
         .i_bar_alloc(bar_alloc), .i_bar_tag(bar_tag),
         .o_xl_req(xl_req), .o_xl_va(xl_va), .o_xl_wr(xl_wr), .i_xl_free(xl_free), .i_xl_active(1'b1),
         .i_xl_done(xl_req && !xl_miss), .i_xl_pf(1'b0), .i_xl_af(1'b0), .i_xl_ppn(page_of(xl_va))
@@ -205,6 +209,7 @@ module qv_lsq2_tb #(
         return 1'b0;
     endfunction
 
+    int n_triples = 0;
     int n_take2 = 0, n_e1first = 0, n_pops = 0, n_pairs = 0, n_kill = 0, n_flush = 0, n_xblock = 0, n_mhit = 0;
     int n_xl = 0, n_push2 = 0, n_wait = 0;
     // liveness: how long the oldest op not taken yet has had its operand (it must be taken within a few cycles: the
@@ -221,7 +226,7 @@ module qv_lsq2_tb #(
             // op whose operand missed its producer's writeback would wait for ever)
             logic draining;
             draining = (k >= CYCLES - 400);
-            req = '0; req2 = '0; pop = 1'b0; pop2 = 1'b0; flush = 1'b0; kill = 1'b0; kill_vec = '0; bar_alloc = 1'b0;
+            req = '0; req2 = '0; pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0; flush = 1'b0; kill = 1'b0; kill_vec = '0; bar_alloc = 1'b0;
             xl_free = ($urandom_range(0, 3) != 0); xl_miss = ($urandom_range(0, 3) == 0);
             // a kill of the youngest ROB entries (memory ops and barriers), from a random one on
             kidx = -1;
@@ -260,8 +265,12 @@ module qv_lsq2_tb #(
                 // (a barrier never retires second: commit pairs nothing serializing, no FENCE, behind the head)
                 if (r_tag.size() > 1 && r_mem[1] && r_done[1] >= 0 && cyc > r_done[1] && $urandom_range(0, 1))
                     begin pop2 = 1'b1; pop2_tag = r_tag[1]; end
+                // (W3e) and the one behind that, a memory op too
+                if (pop2 && r_tag.size() > 2 && r_mem[2] && r_done[2] >= 0 && cyc > r_done[2] && $urandom_range(0, 1))
+                    begin pop3 = 1'b1; pop3_tag = r_tag[2]; end
             end
             if (kill && pop2 && kidx <= 1) pop2 = 1'b0;
+            if (!pop2 || (kill && kidx <= 2)) pop3 = 1'b0;
             if (!kill && !draining && $urandom_range(0, 299) == 0) flush = 1'b1;
             wbus = '0;
             if (p_tag.size() > 0 && $urandom_range(0, 2) == 0) begin
@@ -367,6 +376,12 @@ module qv_lsq2_tb #(
                     check("a second retirement behind a barrier reads its own", head_res.tval, exp_tval(r_tag[1], r_a[1]));
                     n_pairs++;
                 end
+                // (W3e) the third: the queue entry after however many of the two older ones are memory ops
+                if (pop && pop2 && pop3) begin
+                    check("a third retirement reads its own", r_mem[0] ? head2_res.tval : head1_res.tval,
+                          exp_tval(r_tag[2], r_a[2]));
+                    n_triples++;
+                end
             end
             @(posedge clk);
             // ---- what that edge did, to the model ----
@@ -381,7 +396,8 @@ module qv_lsq2_tb #(
                     n_kill++;
                     if (m_lbar && kill_vec[m_lbar_tag] && !bar_alloc) begin
                         m_lbar_tag = kill_tag;
-                        if ((pop && pop_tag == kill_tag) || (pop2 && pop2_tag == kill_tag)) m_lbar = 1'b0;
+                        if ((pop && pop_tag == kill_tag) || (pop2 && pop2_tag == kill_tag)
+                            || (pop3 && pop3_tag == kill_tag)) m_lbar = 1'b0;
                     end
                     next_tag = r_tag[kidx];
                     while (r_tag.size() > kidx) begin
@@ -412,7 +428,8 @@ module qv_lsq2_tb #(
                     for (int e = 0; e < 2; e++) if (take[e]) tk.push_back(er_tag[e]);
                     if (pushed > 0) begin
                         logic barred;
-                        barred = m_lbar && !(pop && pop_tag == m_lbar_tag) && !(pop2 && pop2_tag == m_lbar_tag);
+                        barred = m_lbar && !(pop && pop_tag == m_lbar_tag) && !(pop2 && pop2_tag == m_lbar_tag)
+                                 && !(pop3 && pop3_tag == m_lbar_tag);
                         r_mem.push_back(1'b1); r_tag.push_back(req.tag); r_a.push_back(req.a); r_done.push_back(-1);
                         r_taken.push_back(1'b0); r_barred.push_back(barred); r_bar_tag.push_back(m_lbar_tag);
                         r_rdy.push_back(opa.rdy || (wbus.valid && wbus.tag == opa.tag)); r_ptag.push_back(opa.tag);
@@ -436,7 +453,8 @@ module qv_lsq2_tb #(
                     end
                 end
                 if (bar_alloc) begin m_lbar = 1'b1; m_lbar_tag = bar_tag; end
-                else if ((pop && pop_tag == m_lbar_tag) || (pop2 && pop2_tag == m_lbar_tag)) m_lbar = 1'b0;
+                else if ((pop && pop_tag == m_lbar_tag) || (pop2 && pop2_tag == m_lbar_tag)
+                         || (pop3 && pop3_tag == m_lbar_tag)) m_lbar = 1'b0;
                 if (pop) begin
                     void'(r_mem.pop_front()); void'(r_tag.pop_front()); void'(r_a.pop_front()); void'(r_done.pop_front());
                     void'(r_taken.pop_front()); void'(r_barred.pop_front()); void'(r_bar_tag.pop_front());
@@ -446,12 +464,18 @@ module qv_lsq2_tb #(
                         void'(r_done.pop_front()); void'(r_taken.pop_front()); void'(r_barred.pop_front());
                         void'(r_bar_tag.pop_front());
                         void'(r_rdy.pop_front()); void'(r_ptag.pop_front());
+                        if (pop3) begin
+                            void'(r_mem.pop_front()); void'(r_tag.pop_front()); void'(r_a.pop_front());
+                            void'(r_done.pop_front()); void'(r_taken.pop_front()); void'(r_barred.pop_front());
+                            void'(r_bar_tag.pop_front());
+                            void'(r_rdy.pop_front()); void'(r_ptag.pop_front());
+                        end
                     end
                 end
             end
             #1;                                     // the DUT's edge has settled: the next cycle's inputs see it
         end
-        req = '0; req2 = '0; pop = 1'b0; pop2 = 1'b0;
+        req = '0; req2 = '0; pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
         check("drain: everything dispatched retired", 64'(r_tag.size()), 64'd0);
         check("drain: the queue is empty", 64'(dut.tail_q - dut.head_q), 64'd0);
         $display("qv_lsq2_tb: %0d retirements, %0d pairs, %0d double takes, %0d engine-1-alone takes, %0d double pushes",
@@ -460,6 +484,7 @@ module qv_lsq2_tb #(
                  n_kill, n_flush, n_xblock, n_mhit, n_xl);
         check("random: retirements", b(n_pops > CYCLES / 20), 64'd1);
         check("random: pairs", b(n_pairs > 50), 64'd1);
+        $display("qv_lsq2_tb: %0d triples", n_triples);
         check("random: both engines took in one cycle", b(n_take2 > 50), 64'd1);
         check("random: engine 1 took alone", b(n_e1first > 50), 64'd1);
         check("random: two pushes in one cycle", b(n_push2 > 50), 64'd1);
