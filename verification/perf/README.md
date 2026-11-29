@@ -1289,6 +1289,79 @@ row `W3c built` over `W3b built`):
   `pc_bwd` PASS; `unique` reached its last step (20) and stopped there at the sweep's 8 h cap, every earlier step
   passing: bounded one step short, not proven.
 
+### W3e: three commits (measured)
+
+With `QV_PIPE_COMMIT_W=3` a third instruction retires in the head's cycle. The knob is 2 until the flip (W3h); it takes
+1 to 3, dispatch stays two-wide.
+
+- **The commit group, per slot (W3r-2).** Before W3e, `qv_commit`'s pair rule became one set of rules for every member
+  behind the head, written for three slots. Every member but the last may be followed (the head: it retires cleanly,
+  no CSR, system, serializing, FENCE, atomic or mispredicted op, outside a Program Buffer run and a single step; a
+  younger member: not mispredicted). Each younger member is complete, has no fault or trigger mark, none of those
+  classes and its memory result at hand. A group holds at most one posted store, one branch or jump and one write of
+  FP state. The refactor was proved equivalent to the old module at `COMMIT_W` 1 and 2 (yosys `equiv_make` /
+  `equiv_induct`, 3034 of 3034 points).
+- **The third slot.** The ROB and both load/store queues get a third head view and pop, issue a third producer-table
+  clear, `regfile0` a third write port (the youngest wins a register), `csr_file` a third minstret pulse (the reference
+  never drives it), and RVFI a channel 2. The store a group posts, its FP write and its branch training come from
+  whichever member has them; the architectural pc, the order counter and a redirect from the group's last member.
+- With `COMMIT_W` 1 or 2 nothing moves: all eight CSVs (M and S) are byte-identical to the committed ones. The `_ox`
+  pair gains a slot-2 breakdown (`s2_*`, after the `s1_*` keys, defined against slot 1 as those are against slot 0).
+
+Knob on, over W3a, W3b and W3c on (SoC unless named; the model is W3.0's W3e step, three commits at two dispatches):
+
+| kernel | M SoC | S SoC | model, M / S | M flat SRAM | S flat SRAM | M `s2_retire` / `s2_rule_pair` |
+|---|---|---|---|---|---|---|
+| memcpy | 458 -> 464 (+1.3 %) | 477 -> 471 (-1.3 %) | +0.0 / +0.0 | 870 -> 875 (+0.6 %) | -0.2 % | 56 / 0 |
+| crc32 | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | -0.1 % | 242 / 0 |
+| qsort | 4762 -> 4754 (-0.2 %) | 4888 -> 4882 (-0.1 %) | -0.1 / +0.0 | 5184 -> 5188 (+0.1 %) | 5440 -> 5449 (+0.2 %) | 534 / 33 |
+| matmul | +0.0 % | 2660 -> 2662 (+0.1 %) | +0.0 / +0.0 | +0.0 % | +0.0 % | 631 / 0 |
+| sieve | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 1425 / 0 |
+| listchase | +0.0 % | -0.1 % | +0.0 / +0.0 | +0.0 % | -0.2 % | 85 / 0 |
+| mixedint | +0.0 % | -0.1 % | +0.0 / +0.0 | +0.0 % | -0.0 % | 182 / 0 |
+| trap | 7831 -> 7632 (-2.5 %) | 8439 -> 8240 (-2.4 %) | -2.5 / -2.4 | -2.5 % | -2.4 % | 399 / 200 |
+| fmatmul | 2354 -> 2352 (-0.1 %) | 2450 -> 2442 (-0.3 %) | -0.4 / -0.3 | -0.1 % | -0.0 % | 777 / 449 |
+| fpmix | -0.0 % | -0.0 % | +0.0 / +0.0 | -0.0 % | -0.0 % | 34 / 1 |
+| geomean | -0.15 % | -0.42 % | -0.30 / -0.27 | -0.20 % | -0.28 % | |
+
+- **D8 holds**: W3.0 said -0.30 / -0.27, the build gives -0.15 / -0.42. trap is the model to the cycle (its handler's
+  restores retire in threes); fmatmul and qsort are within 0.3 points of it.
+- **memcpy M loses 6 cycles (+1.3 %), over the 0.3 % tolerance**, while S gains 6. The head waits on memory longer
+  (`blk_lsu` 59 -> 86) and the store buffer drains fewer beats back to back (`sb_b2b` 25 -> 20): with stores retiring
+  sooner the buffer fills sooner, and its drain gives way less to the load behind. The knob stays off until W3h, where
+  this is weighed again: W3f's third dispatch changes the loop's timing once more.
+- **Where slot 2 waits.** Mostly on slot 1 not retiring, then on an ALU op not yet complete behind it (crc32's 3076
+  cycles): dispatch, two a cycle, is what holds the third commit back now. That is W3f.
+- **Three commits on their own** (the rungs off, M): -0.38 % on the SoC (trap -2.48, memcpy -1.24; qsort +4 cycles,
+  under the tolerance). On the flat SRAM mixedint loses 59 cycles (+1.27 %): the cycles the front end is starved and
+  those the head waits on memory each grow by about 60 (fetch and the data side share the one bus there).
+
+**The gate:**
+- Regress: 259 / 260 at the defaults and at three commits; the one row out of each (`pipe_rebuild_tb_p64_d64`, and
+  `sv39_random`, which pins `COMMIT_W` 1) timed out under the gate's load and passes on its own (127 s and 1299 s).
+- Lint clean at `COMMIT_W` 1, 2 and 3, and at 3 with two engines.
+- RVFI diff: 150 / 150 at three commits (50 seeds in each of the three configurations), 50 / 50 with two engines too.
+- Lockstep, all passing. The harness's mode B now carries a third channel: with `COMMIT_W` 2 its verdicts are
+  byte-identical to before; at three commits groups of three occur in every program.
+  - three commits, the main profile (`--pair --ooo --xr --win`, interrupts, debug): 300 programs in each of the four
+    configurations;
+  - with two engines and `--mem-dense`: 150 x 4; the late modes: 100 x 4;
+  - every W3 knob on in `soc` (`--win16 --mem2 --mem-dense`): 100 each at delays 0 and 8;
+  - REF vs REF 20 x 4; the corruption self-test at three commits catches every field class at the targeted record,
+    channel-2 records included.
+- Module proof `commit_props` (new, the first proof of the commit rules): `qv_commit` at three commits with every input
+  free, beside a `COMMIT_W` 2 and a 1 instance on the same inputs (the third slot changes nothing about the first two).
+  prove, bmc and cover PASS; `run.sh`'s 18 new mutants are all caught.
+- Unit tests: `qv_rob_tb` (the third view and pop), `qv_lsq_tb` and `qv_lsq2_tb` (a third retirement, and retirements
+  that are no memory op but carry the tag left at the queue's head: both count guards), `qv_dispatch2_tb` at three
+  commits (four rows, 36 to 57 groups of three in each but the ROB-2 one, where none can form).
+- Mutants: `w3e_unit_rob` 4 / 4, `w3e_unit_lsq` 5 / 5, `w3e_unit_lsq2` 4 / 4, `w3e_unit_issue` 2 / 2,
+  `w3e_unit_regfile` 2 / 2; the 57 commit patterns the refactor moved re-anchored, all still killed; all 1534 patterns
+  and 177 sed mutants match.
+- riscv-formal `pipe-w3` (new: `nret 3`, a RAM window, the triggers at 14): `causal_ch2` and `cover` (one instruction
+  on channel 2) PASS; `insn_add_ch2` and `insn_beq_ch2` reached their last step (15) and stopped there at the 4 h cap;
+  the rest of the subset is running.
+
 ## CPI stack
 
 `perf_stack.sv` (instantiated by `perf_tb.sv`, not part of the reference build) splits every cycle of a
