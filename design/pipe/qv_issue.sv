@@ -211,11 +211,38 @@ module qv_issue #(
     output qv_pkg::rob_ctrl_t                o_alloc2_ctrl,
     input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_alloc_tag1 = '0,
     input  logic                             i_alloc_ready2 = 1'b0,
+    // W3f: the third dispatching uop (slot 2), likewise; it dispatches only with slots 0 and 1
+    input  logic                             i_uop2_valid = 1'b0,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  qv_pkg::uop_t                     i_uop2 = '0,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic                             o_issue3,
+    output logic [4:0]                       o_rs1c_sel,
+    output logic [4:0]                       o_rs2c_sel,
+    input  logic [63:0]                      i_rs1c_data = 64'b0,
+    input  logic [63:0]                      i_rs2c_data = 64'b0,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_lookup6_tag,
+    input  logic                             i_lookup6_complete = 1'b0,
+    input  logic [63:0]                      i_lookup6_value = 64'b0,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_lookup7_tag,
+    input  logic                             i_lookup7_complete = 1'b0,
+    input  logic [63:0]                      i_lookup7_value = 64'b0,
+    output logic                             o_alloc3_valid,
+    output logic [63:0]                      o_alloc3_pc,
+    output logic [31:0]                      o_alloc3_raw,
+    output logic [4:0]                       o_alloc3_rd,
+    output logic                             o_alloc3_rd_wen,
+    output logic [63:0]                      o_alloc3_next_pc,
+    output qv_pkg::rob_ctrl_t                o_alloc3_ctrl,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_alloc_tag2 = '0,
+    input  logic                             i_alloc_ready3 = 1'b0,
     // each slot's operands as resolved (ready with the value, or the producer), for RVFI's source values (core.sv)
     output qv_pkg::rs_opnd_t                 o_src0_a,
     output qv_pkg::rs_opnd_t                 o_src0_b,
     output qv_pkg::rs_opnd_t                 o_src1_a,
     output qv_pkg::rs_opnd_t                 o_src1_b,
+    output qv_pkg::rs_opnd_t                 o_src2_a,       // (W3f)
+    output qv_pkg::rs_opnd_t                 o_src2_b,
 
     // O4d: the second ALU port: its request, and its writeback
     output qv_pkg::fu_req_t                  o_alu1_req,
@@ -253,6 +280,7 @@ module qv_issue #(
     /* verilator lint_on UNUSEDSIGNAL */
     wire fp_s0 = touches_fp(i_uop);
     wire fp_s1 = (DISPATCH_W > 1) && touches_fp(i_uop1) && !fp_s0;
+    wire fp_s2 = (DISPATCH_W > 2) && touches_fp(i_uop2) && !fp_s0 && !fp_s1;      // (W3f)
 
     // (O4c) slot 1's producers: the tables, or slot 0 when slot 0 writes that register (it is being allocated now)
     wire s0_wr_x = i_uop.rd_wen && !i_uop.rd_fp && (i_uop.rd != 5'd0);
@@ -277,14 +305,44 @@ module qv_issue #(
     assign o_lookup4_tag = q1_tag;
     assign o_lookup5_tag = q2_tag;
 
+    // (W3f) slot 2's producers: the tables, or slot 1, else slot 0, when that slot writes the register (the younger
+    // writer is the one the program reads: slot 1 over slot 0)
+    wire s1_wr_x = i_uop1.rd_wen && !i_uop1.rd_fp && (i_uop1.rd != 5'd0);
+    wire s1_wr_f = i_uop1.rd_wen && i_uop1.rd_fp;
+    wire r1_h1   = i_uop2.rs1_used && (i_uop2.rs1_fp ? s1_wr_f : s1_wr_x) && (i_uop2.rs1 == i_uop1.rd);
+    wire r1_h0   = i_uop2.rs1_used && (i_uop2.rs1_fp ? s0_wr_f : s0_wr_x) && (i_uop2.rs1 == i_uop.rd);
+    wire r2_h1   = i_uop2.rs2_used && (i_uop2.rs2_fp ? s1_wr_f : s1_wr_x) && (i_uop2.rs2 == i_uop1.rd);
+    wire r2_h0   = i_uop2.rs2_used && (i_uop2.rs2_fp ? s0_wr_f : s0_wr_x) && (i_uop2.rs2 == i_uop.rd);
+    wire r3_h1   = i_uop2.rs3_used && s1_wr_f && (i_uop2.rs3 == i_uop1.rd);
+    wire r3_h0   = i_uop2.rs3_used && s0_wr_f && (i_uop2.rs3 == i_uop.rd);
+    wire r1_hit  = r1_h1 || r1_h0;
+    wire r2_hit  = r2_h1 || r2_h0;
+    wire r3_hit  = r3_h1 || r3_h0;
+    wire                    r1_busy = r1_hit || (i_uop2.rs1_fp ? fprod_busy_q[i_uop2.rs1] : prod_busy_q[i_uop2.rs1]);
+    wire [QV_ROB_TAG_W-1:0] r1_tag  = r1_h1 ? i_alloc_tag1 : r1_h0 ? i_alloc_tag
+                                    : i_uop2.rs1_fp ? fprod_tag_q[i_uop2.rs1] : prod_tag_q[i_uop2.rs1];
+    wire                    r1_late = !r1_hit && !i_uop2.rs1_fp && prod_late_q[i_uop2.rs1];
+    wire                    r2_busy = r2_hit || (i_uop2.rs2_fp ? fprod_busy_q[i_uop2.rs2] : prod_busy_q[i_uop2.rs2]);
+    wire [QV_ROB_TAG_W-1:0] r2_tag  = r2_h1 ? i_alloc_tag1 : r2_h0 ? i_alloc_tag
+                                    : i_uop2.rs2_fp ? fprod_tag_q[i_uop2.rs2] : prod_tag_q[i_uop2.rs2];
+    wire                    r2_late = !r2_hit && !i_uop2.rs2_fp && prod_late_q[i_uop2.rs2];
+    wire                    r3_busy = r3_hit || fprod_busy_q[i_uop2.rs3];
+    wire [QV_ROB_TAG_W-1:0] r3_tag  = r3_h1 ? i_alloc_tag1 : r3_h0 ? i_alloc_tag : fprod_tag_q[i_uop2.rs3];
+    wire [63:0]             s2_r1   = i_uop2.rs1_fp ? i_frs1_data : i_rs1c_data;
+    wire [63:0]             s2_r2   = i_uop2.rs2_fp ? i_frs2_data : i_rs2c_data;
+    assign o_rs1c_sel    = i_uop2.rs1;
+    assign o_rs2c_sel    = i_uop2.rs2;
+    assign o_lookup6_tag = r1_tag;
+    assign o_lookup7_tag = r2_tag;
+
     assign o_rs1_sel     = i_uop.rs1;
     assign o_rs2_sel     = i_uop.rs2;
     assign o_lookup1_tag = p1_tag;
     assign o_lookup2_tag = p2_tag;
-    assign o_lookup3_tag = fp_s1 ? q3_tag : p3_tag;
-    assign o_frs1_sel    = fp_s1 ? i_uop1.rs1 : i_uop.rs1;
-    assign o_frs2_sel    = fp_s1 ? i_uop1.rs2 : i_uop.rs2;
-    assign o_frs3_sel    = fp_s1 ? i_uop1.rs3 : i_uop.rs3;
+    assign o_lookup3_tag = fp_s2 ? r3_tag : fp_s1 ? q3_tag : p3_tag;
+    assign o_frs1_sel    = fp_s2 ? i_uop2.rs1 : fp_s1 ? i_uop1.rs1 : i_uop.rs1;
+    assign o_frs2_sel    = fp_s2 ? i_uop2.rs2 : fp_s1 ? i_uop1.rs2 : i_uop.rs2;
+    assign o_frs3_sel    = fp_s2 ? i_uop2.rs3 : fp_s1 ? i_uop1.rs3 : i_uop.rs3;
 
     // ---------------- operand resolution ----------------
     // (W3r) the buses a source can be taken off this cycle (qv_pkg; an FP third source's producer is never an ALU op)
@@ -298,6 +356,9 @@ module qv_issue #(
     wire [QV_NB-1:0] byq1 = qv_bus_hit(bus, q1_tag, BM);
     wire [QV_NB-1:0] byq2 = qv_bus_hit(bus, q2_tag, BM);
     wire [QV_NB-1:0] byq3 = qv_bus_hit(bus, q3_tag, BM_F);
+    wire [QV_NB-1:0] byr1 = qv_bus_hit(bus, r1_tag, BM);         // (W3f) slot 2's
+    wire [QV_NB-1:0] byr2 = qv_bus_hit(bus, r2_tag, BM);
+    wire [QV_NB-1:0] byr3 = qv_bus_hit(bus, r3_tag, BM_F);
 
     logic        a_ready, b_ready, c_ready;
     logic [63:0] opa, opb, opc;
@@ -369,6 +430,41 @@ module qv_issue #(
         end
     end
 
+    // (W3f) slot 2's operands, as slot 1's: a source that slot 0 or slot 1 writes is never ready now
+    logic        a2_ready, b2_ready, c2_ready;
+    logic [63:0] opa2, opb2, opc2;
+    always_comb begin
+        a2_ready = 1'b1;
+        opa2     = i_uop2.imm1;
+        if (i_uop2.rs1_used) begin
+            if (r1_hit)                                             a2_ready = 1'b0;
+            else if (!r1_busy)                                      opa2 = s2_r1;
+            else if (r1_late)                                       a2_ready = 1'b0;
+            else if (byr1 != '0)                                    opa2 = qv_bus_val(bus, byr1);
+            else if (i_lookup6_complete)                            opa2 = i_lookup6_value;
+            else                                                    a2_ready = 1'b0;
+        end
+        b2_ready = 1'b1;
+        opb2     = i_uop2.imm2;
+        if (i_uop2.rs2_used) begin
+            if (r2_hit)                                             b2_ready = 1'b0;
+            else if (!r2_busy)                                      opb2 = s2_r2;
+            else if (r2_late)                                       b2_ready = 1'b0;
+            else if (byr2 != '0)                                    opb2 = qv_bus_val(bus, byr2);
+            else if (i_lookup7_complete)                            opb2 = i_lookup7_value;
+            else                                                    b2_ready = 1'b0;
+        end
+        c2_ready = 1'b1;
+        opc2     = 64'b0;
+        if (i_uop2.rs3_used) begin
+            if (r3_hit)                                               c2_ready = 1'b0;
+            else if (!r3_busy)                                        opc2 = i_frs3_data;
+            else if (byr3 != '0)                                      opc2 = qv_bus_val(bus, byr3);
+            else if (i_lookup3_complete)                              opc2 = i_lookup3_value;
+            else                                                      c2_ready = 1'b0;
+        end
+    end
+
     wire to_bru = (i_uop.fu == QV_FU_BRU);
     wire to_lsu = (i_uop.fu == QV_FU_LSU);
     wire to_div = (i_uop.fu == QV_FU_DIV);
@@ -377,9 +473,7 @@ module qv_issue #(
 
     // the station's view of the ports (all 0 without one)
     logic     rs_room, rs_room2, rs_has_div, rs_has_fds, rs_sel_ab, rs_sel_div, rs_sel_fpu, rs_sel_p1;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic     rs_room3;                                         // (W3f: read once a third slot dispatches)
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic     rs_room3;                                         // (W3f) room for three
     fu_req_t  rs_alu_req, rs_bru_req, rs_div_req, rs_alu1_req;
     fpu_req_t rs_fpu_req;
 
@@ -434,6 +528,35 @@ module qv_issue #(
                 && !alone(i_uop) && !alone(i_uop1) && !(to_lsu && to_lsu1 && !MEM2) && !(fp_s0 && touches_fp(i_uop1));
     assign o_issue2 = pair_ok && (direct1 || to_lsq1 || (to_rs1 && rs_ok1));
 
+    // ---------------- (W3f) slot 2 ----------------
+    // As slot 1, against both older slots: the ports slot 0, slot 1 and the station leave free; a memory op goes
+    // behind the group's older one (with two engines, on the second port), and is the group's first otherwise; the
+    // station's room counted behind the pushes before it; at most one memory op a group (two with MEM2) and one uop
+    // touching FP state; nothing that dispatches alone.
+    wire to_bru2 = (i_uop2.fu == QV_FU_BRU);
+    wire to_lsu2 = (i_uop2.fu == QV_FU_LSU);
+    wire to_fpu2 = (i_uop2.fu == QV_FU_FPU);
+    wire s1_ab   = o_issue2 && direct1 && !to_lsu1 && !to_fpu1;    // slot 1 takes an ALU port: port 0, else port 1
+    wire s1_p0   = s1_ab && p0_ok1;
+    wire s1_p1   = s1_ab && !p0_ok1;
+    wire s1_fpu  = o_issue2 && direct1 && to_fpu1;
+    wire plain2  = !to_bru2 && !to_lsu2 && !to_fpu2 && !qv_is_mul(i_uop2.alu_op);
+    wire m2_2nd  = to_lsu || to_lsu1;                                // an older memory op in the group
+    wire p0_ok2  = !rs_sel_ab && !s0_p0 && !s1_p0;
+    wire p1_ok2  = (ALU_PORTS > 1) && plain2 && !rs_sel_p1 && !s0_p1 && !s1_p1;
+    wire direct2 = a2_ready && b2_ready && c2_ready
+                && (to_lsu2 ? (m2_2nd ? i_lsu_free2 : i_lsu_free)
+                    : to_fpu2 ? (!rs_sel_fpu && !s0_fpu && !s1_fpu)
+                    :           (p0_ok2 || p1_ok2));
+    wire to_rs2  = (RS_DEPTH > 0) && !to_lsu2 && !direct2;
+    wire to_lsq2 = LSQ_WAIT && to_lsu2 && (m2_2nd ? i_lsu_free2 : i_lsu_free);
+    wire [1:0] n_rs_old = 2'(o_issue && to_rs) + 2'(o_issue2 && to_rs1);
+    wire rs_ok2  = (n_rs_old == 2'd2) ? rs_room3 : (n_rs_old == 2'd1) ? rs_room2 : rs_room;
+    wire trip_ok = (DISPATCH_W > 2) && i_uop2_valid && o_issue2 && i_alloc_ready3 && !SERIALIZE && !i_pb_active
+                && !alone(i_uop2) && !(to_lsu2 && m2_2nd && !MEM2) && !(to_lsu2 && to_lsu && to_lsu1)
+                && !((fp_s0 || fp_s1) && touches_fp(i_uop2));
+    assign o_issue3 = trip_ok && (direct2 || to_lsq2 || (to_rs2 && rs_ok2));
+
     // (read by the CPI stack) the uop waits for room in a full station
     /* verilator lint_off UNUSEDSIGNAL */
     wire rs_full = i_uop_valid && to_rs && !rs_room;
@@ -465,6 +588,17 @@ module qv_issue #(
         o_src0_b = '0;  o_src0_b.rdy = b_ready;  o_src0_b.tag = p2_tag;  o_src0_b.value = opb;
         o_src1_a = '0;  o_src1_a.rdy = a1_ready; o_src1_a.tag = q1_tag;  o_src1_a.value = opa1;
         o_src1_b = '0;  o_src1_b.rdy = b1_ready; o_src1_b.tag = q2_tag;  o_src1_b.value = opb1;
+        // (W3f) slot 2's memory op: the group's first, or the second (MEM2) behind an older one
+        if (o_issue3 && to_lsu2 && !m2_2nd) begin
+            o_lsu_opa.rdy = a2_ready;  o_lsu_opa.late = r1_late;  o_lsu_opa.tag = r1_tag;  o_lsu_opa.value = opa2;
+            o_lsu_opb.rdy = b2_ready;  o_lsu_opb.late = r2_late;  o_lsu_opb.tag = r2_tag;  o_lsu_opb.value = opb2;
+        end
+        if (o_issue3 && to_lsu2 && m2_2nd) begin
+            o_lsu_opa1.rdy = a2_ready; o_lsu_opa1.late = r1_late; o_lsu_opa1.tag = r1_tag; o_lsu_opa1.value = opa2;
+            o_lsu_opb1.rdy = b2_ready; o_lsu_opb1.late = r2_late; o_lsu_opb1.tag = r2_tag; o_lsu_opb1.value = opb2;
+        end
+        o_src2_a = '0;  o_src2_a.rdy = a2_ready; o_src2_a.tag = r1_tag;  o_src2_a.value = opa2;
+        o_src2_b = '0;  o_src2_b.rdy = b2_ready; o_src2_b.tag = r2_tag;  o_src2_b.value = opb2;
     end
 
     // ---------------- ROB allocation ----------------
@@ -530,6 +664,35 @@ module qv_issue #(
         o_alloc2_ctrl.rvfi_rs2   = i_uop1.rs2_fp ? 5'b0 : i_uop1.rs2;
     end
 
+    // (W3f) slot 2's allocation, likewise
+    wire [63:0] pred_next2  = i_uop2.pred_taken ? i_uop2.pred_tgt : i_uop2.pc + (i_uop2.rvc ? 64'd2 : 64'd4);
+    assign o_alloc3_valid   = o_issue3;
+    assign o_alloc3_pc      = i_uop2.pc;
+    assign o_alloc3_raw     = i_uop2.raw;
+    assign o_alloc3_rd      = i_uop2.rd;
+    assign o_alloc3_rd_wen  = i_uop2.rd_wen;
+    assign o_alloc3_next_pc = pred_next2;
+    always_comb begin
+        o_alloc3_ctrl           = '0;
+        o_alloc3_ctrl.cls       = i_uop2.fu;
+        o_alloc3_ctrl.sys_op    = i_uop2.sys_op;
+        o_alloc3_ctrl.csr_op    = i_uop2.csr_op;
+        o_alloc3_ctrl.csr_addr  = i_uop2.csr_addr;
+        o_alloc3_ctrl.csr_wsup  = i_uop2.csr_wsup;
+        o_alloc3_ctrl.serialize = i_uop2.serialize;
+        o_alloc3_ctrl.is_lr     = i_uop2.is_atomic && i_uop2.amo_op == QV_AMO_LR && !i_uop2.xcpt;
+        o_alloc3_ctrl.is_store_class = (i_uop2.is_store || (i_uop2.is_atomic && i_uop2.amo_op != QV_AMO_LR))
+                                       && !i_uop2.xcpt;
+        o_alloc3_ctrl.xcpt      = i_uop2.xcpt;
+        o_alloc3_ctrl.cause     = i_uop2.xcpt_cause;
+        o_alloc3_ctrl.xcpt_hi   = i_uop2.xcpt_hi;
+        o_alloc3_ctrl.trig_debug = i_uop2.trig_debug;
+        o_alloc3_ctrl.trig_exc   = i_uop2.trig_exc;
+        o_alloc3_ctrl.rd_fp      = i_uop2.rd_fp;
+        o_alloc3_ctrl.rvfi_rs1   = i_uop2.rs1_fp ? 5'b0 : i_uop2.rs1;
+        o_alloc3_ctrl.rvfi_rs2   = i_uop2.rs2_fp ? 5'b0 : i_uop2.rs2;
+    end
+
     // ---------------- dispatch: one request port per unit ----------------
     // CSR and SYS uops go through the ALU only to resolve their source
     // operand; commit carries out the operation itself at the ROB head.
@@ -540,7 +703,7 @@ module qv_issue #(
     // go to the divider (op = {quotient, signed}, is_word for the W forms).
     // The ALU is the default for everything else, so every other unit must
     // be excluded from it by name.
-    fu_req_t req, req1;
+    fu_req_t req, req1, req2;
     always_comb begin
         req         = '0;
         req.tag     = i_alloc_tag;
@@ -622,6 +785,48 @@ module qv_issue #(
             o_fpu_req.c     = opc1;
         end
 
+        // (W3f) slot 2 straight to its unit: a port slot 0, slot 1 and the station leave free
+        req2         = '0;
+        req2.tag     = i_alloc_tag2;
+        if (to_bru2)      req2.op = 5'(i_uop2.bru_op);
+        else if (to_lsu2) req2.op = {1'b0, i_uop2.is_store, i_uop2.mem_signed, i_uop2.mem_size};
+        else              req2.op = i_uop2.alu_op;
+        req2.is_word   = i_uop2.is_word;
+        req2.a         = opa2;
+        req2.b         = opb2;
+        req2.pc        = i_uop2.pc;
+        req2.imm       = i_uop2.imm3;
+        req2.rvc       = i_uop2.rvc;
+        req2.pred_next = pred_next2;
+        req2.fp        = i_uop2.rd_fp;
+        if (o_issue3 && direct2 && !to_bru2 && !to_lsu2 && !to_fpu2 && p0_ok2) begin
+            o_alu_req = req2; o_alu_req.valid = 1'b1;
+        end
+        if (o_issue3 && direct2 && !to_bru2 && !to_lsu2 && !to_fpu2 && !p0_ok2) begin
+            o_alu1_req = req2; o_alu1_req.valid = 1'b1;
+        end
+        if (o_issue3 && direct2 && to_bru2) begin
+            o_bru_req = req2; o_bru_req.valid = 1'b1;
+        end
+        if (o_issue3 && to_lsu2 && !m2_2nd) begin
+            o_lsu_req = req2; o_lsu_req.valid = 1'b1;
+        end
+        if (o_issue3 && to_lsu2 && m2_2nd) begin                          // (MEM2) the second of two memory ops
+            o_lsu_req1 = req2; o_lsu_req1.valid = 1'b1;
+        end
+        if (o_issue3 && direct2 && to_fpu2) begin
+            o_fpu_req       = '0;
+            o_fpu_req.valid = 1'b1;
+            o_fpu_req.tag   = i_alloc_tag2;
+            o_fpu_req.op    = qv_fp_op_e'(i_uop2.fp_op);
+            o_fpu_req.fmt   = i_uop2.fp_fmt;
+            o_fpu_req.ityp  = i_uop2.fp_ityp;
+            o_fpu_req.rm    = i_uop2.fp_rm;
+            o_fpu_req.a     = opa2;
+            o_fpu_req.b     = opb2;
+            o_fpu_req.c     = opc2;
+        end
+
         // the station's picks take their ports (the dispatching uop then went into the station, or to another unit)
         if (rs_sel_ab) begin
             o_alu_req = rs_alu_req;
@@ -672,10 +877,29 @@ module qv_issue #(
                 pe1.b.rdy     = b1_ready;  pe1.b.late = q2_late;  pe1.b.tag = q2_tag;  pe1.b.value = opb1;
                 pe1.c.rdy     = c1_ready;  pe1.c.late = 1'b0;     pe1.c.tag = q3_tag;  pe1.c.value = opc1;
             end
+            rs_entry_t pe2;                     // (W3f) slot 2, likewise
+            always_comb begin
+                pe2           = '0;
+                pe2.kind      = qv_rs_kind_e'(to_bru2 ? QV_RS_BRU : to_fpu2 ? QV_RS_FPU : QV_RS_ALU);
+                pe2.tag       = i_alloc_tag2;
+                pe2.op        = to_fpu2 ? i_uop2.fp_op : req2.op;
+                pe2.is_word   = i_uop2.is_word;
+                pe2.pc        = i_uop2.pc;
+                pe2.imm       = i_uop2.imm3;
+                pe2.rvc       = i_uop2.rvc;
+                pe2.pred_next = pred_next2;
+                pe2.fmt       = i_uop2.fp_fmt;
+                pe2.ityp      = i_uop2.fp_ityp;
+                pe2.rm        = i_uop2.fp_rm;
+                pe2.a.rdy     = a2_ready;  pe2.a.late = r1_late;  pe2.a.tag = r1_tag;  pe2.a.value = opa2;
+                pe2.b.rdy     = b2_ready;  pe2.b.late = r2_late;  pe2.b.tag = r2_tag;  pe2.b.value = opb2;
+                pe2.c.rdy     = c2_ready;  pe2.c.late = 1'b0;     pe2.c.tag = r3_tag;  pe2.c.value = opc2;
+            end
             qv_rs #(.DEPTH(RS_DEPTH), .BYPASS_EN(BYPASS_EN), .LSU_BYPASS(LSU_BYPASS), .ALU_PORTS(ALU_PORTS)) rs0 (
                 .clk(clk), .rst(rst), .i_flush(i_flush), .i_kill_vec(i_kill_vec),
                 .i_push(o_issue && to_rs), .i_push_e(pe), .o_room(rs_room),
-                .i_push2(o_issue2 && to_rs1), .i_push2_e(pe1), .o_room2(rs_room2), .o_room3(rs_room3),
+                .i_push2(o_issue2 && to_rs1), .i_push2_e(pe1), .o_room2(rs_room2),
+                .i_push3(o_issue3 && to_rs2), .i_push3_e(pe2), .o_room3(rs_room3),
                 .o_has_div(rs_has_div), .o_has_fds(rs_has_fds),
                 .o_used(rs_used),
                 .i_wb(i_wb), .i_wbp(i_wbp), .i_wbl(i_wbl), .i_wbd(i_wbd), .i_wbf(i_wbf), .i_wbc(i_wbc),
@@ -688,6 +912,7 @@ module qv_issue #(
         end else begin : g_nors
             assign rs_room    = 1'b0;
             assign rs_room2   = 1'b0;
+            assign rs_room3   = 1'b0;
             assign rs_has_div = 1'b0;
             assign rs_has_fds = 1'b0;
             assign rs_used    = '0;
@@ -767,6 +992,16 @@ module qv_issue #(
                 prod_busy_q[i_uop1.rd] <= 1'b1;
                 prod_tag_q[i_uop1.rd]  <= i_alloc_tag1;
                 prod_late_q[i_uop1.rd] <= 1'b0;                 // slot 1 is never a CSR op
+            end
+            // (W3f) slot 2's claim, the youngest: it wins a register an older slot writes too
+            if (o_issue3 && i_uop2.rd_wen && i_uop2.rd_fp) begin
+                fprod_busy_q[i_uop2.rd] <= 1'b1;
+                fprod_tag_q[i_uop2.rd]  <= i_alloc_tag2;
+            end
+            if (o_issue3 && i_uop2.rd_wen && i_uop2.rd != 5'd0 && !i_uop2.rd_fp) begin
+                prod_busy_q[i_uop2.rd] <= 1'b1;
+                prod_tag_q[i_uop2.rd]  <= i_alloc_tag2;
+                prod_late_q[i_uop2.rd] <= 1'b0;                 // nor slot 2
             end
         end
     end

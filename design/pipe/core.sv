@@ -722,12 +722,10 @@ module core
     fe_instr_t    iq_head;
     assign iq_head = iq_bits;
     logic         iq1_valid, iq_pop2;          // O4c: the entry behind the IQ head, and a second pop
-    // W3f: the third dispatch slot's nets, from the leaves that have it so far (wired through in W3f-3)
+    // W3f: the IQ's third push and view (wired through in W3f-3)
     /* verilator lint_off UNUSEDSIGNAL */
-    logic                    iq_push_ready3, iq2_valid, alloc_ready3, l6_complete, l7_complete;
+    logic                    iq_push_ready3, iq2_valid;
     logic [FE_W-1:0]         iq2_bits;
-    logic [QV_ROB_TAG_W-1:0] alloc_tag2;
-    logic [63:0]             l6_value, l7_value, rs1c_data, rs2c_data;
     /* verilator lint_on UNUSEDSIGNAL */
     logic [FE_W-1:0] iq1_bits;
     /* verilator lint_off UNUSEDSIGNAL */
@@ -952,9 +950,29 @@ module core
     logic [31:0]             alloc2_raw;
     logic [4:0]              alloc2_rd;
     rob_ctrl_t               alloc2_ctrl;
+    // W3f: the third dispatching uop (slot 2) and its paths into the ROB and the register file
+    logic                    uop2_valid;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic                    issue_fire3;            // (decode takes it once it fills slot 2)
+    /* verilator lint_on UNUSEDSIGNAL */
+    uop_t                    uop2;
+    logic [4:0]              rs1c_sel, rs2c_sel;
+    logic [63:0]             rs1c_data, rs2c_data;
+    logic [QV_ROB_TAG_W-1:0] l6_tag, l7_tag, alloc_tag2;
+    logic                    l6_complete, l7_complete, alloc_ready3;
+    logic [63:0]             l6_value, l7_value;
+    logic                    alloc3_valid, alloc3_rd_wen;
+    logic [63:0]             alloc3_pc, alloc3_next_pc;
+    logic [31:0]             alloc3_raw;
+    logic [4:0]              alloc3_rd;
+    rob_ctrl_t               alloc3_ctrl;
     /* verilator lint_off UNUSEDSIGNAL */
     rs_opnd_t                src0_a, src0_b, src1_a, src1_b;   // read only by the RISCV_FORMAL block
+    rs_opnd_t                src2_a, src2_b;
     /* verilator lint_on UNUSEDSIGNAL */
+    // (decode does not fill slot 2 yet)
+    assign uop2_valid = 1'b0;
+    assign uop2       = '0;
     logic                    res_valid;      // the LR/SC reservation, kept by commit
     logic [63:0]             res_addr;
     logic                    c_valid, c_rd_wen, c_rd_fp;
@@ -999,6 +1017,13 @@ module core
         .o_alloc2_rd_wen(alloc2_rd_wen), .o_alloc2_next_pc(alloc2_next_pc), .o_alloc2_ctrl(alloc2_ctrl),
         .i_alloc_tag1(alloc_tag1), .i_alloc_ready2(alloc_ready2),
         .o_src0_a(src0_a), .o_src0_b(src0_b), .o_src1_a(src1_a), .o_src1_b(src1_b),
+        .i_uop2_valid(uop2_valid && !xr_kill), .i_uop2(uop2), .o_issue3(issue_fire3),
+        .o_rs1c_sel(rs1c_sel), .o_rs2c_sel(rs2c_sel), .i_rs1c_data(rs1c_data), .i_rs2c_data(rs2c_data),
+        .o_lookup6_tag(l6_tag), .i_lookup6_complete(l6_complete), .i_lookup6_value(l6_value),
+        .o_lookup7_tag(l7_tag), .i_lookup7_complete(l7_complete), .i_lookup7_value(l7_value),
+        .o_alloc3_valid(alloc3_valid), .o_alloc3_pc(alloc3_pc), .o_alloc3_raw(alloc3_raw), .o_alloc3_rd(alloc3_rd),
+        .o_alloc3_rd_wen(alloc3_rd_wen), .o_alloc3_next_pc(alloc3_next_pc), .o_alloc3_ctrl(alloc3_ctrl),
+        .i_alloc_tag2(alloc_tag2), .i_alloc_ready3(alloc_ready3), .o_src2_a(src2_a), .o_src2_b(src2_b),
         .o_rs1_sel(rs1_sel), .o_rs2_sel(rs2_sel), .i_rs1_data(rs1_data), .i_rs2_data(rs2_data),
         .o_alloc_valid(alloc_valid), .o_alloc_pc(alloc_pc), .o_alloc_raw(alloc_raw),
         .o_alloc_rd(alloc_rd), .o_alloc_rd_wen(alloc_rd_wen), .o_alloc_next_pc(alloc_next_pc),
@@ -1055,8 +1080,10 @@ module core
         .i_lookup4_tag(l4_tag), .o_lookup4_complete(l4_complete), .o_lookup4_value(l4_value),
         .i_lookup5_tag(l5_tag), .o_lookup5_complete(l5_complete), .o_lookup5_value(l5_value),
         .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
-        .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
-        .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
+        .i_alloc3_valid(alloc3_valid), .i_alloc3_pc(alloc3_pc), .i_alloc3_raw(alloc3_raw), .i_alloc3_rd(alloc3_rd),
+        .i_alloc3_rd_wen(alloc3_rd_wen), .i_alloc3_next_pc(alloc3_next_pc), .i_alloc3_ctrl(alloc3_ctrl),
+        .i_lookup6_tag(l6_tag), .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
+        .i_lookup7_tag(l7_tag), .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
         .o_empty(rob_empty), .i_wb(wb_bus), .i_wb2(lsu_wb), .i_wb3(div_wb),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
@@ -1071,7 +1098,8 @@ module core
         .i_kill(xr_kill), .i_kill_tag(xr_kill_tag), .o_kill_vec(kill_vec), .i_wb_recover(x_cap),
         .o_surv_live(surv_live), .o_surv_tag(surv_tag), .o_surv_rd(surv_rd),
         .o_surv_int(surv_int), .o_surv_fp(surv_fp), .o_surv_csr(surv_csr),
-        .i_alloc_snap(uop.ras_snap), .i_alloc2_snap(uop1.ras_snap), .o_kill_snap(kill_snap)
+        .i_alloc_snap(uop.ras_snap), .i_alloc2_snap(uop1.ras_snap), .i_alloc3_snap(uop2.ras_snap),
+        .o_kill_snap(kill_snap)
     );
 
     // ---------------- X: ALU, BRU -> writeback bus ----------------
@@ -1763,7 +1791,8 @@ module core
         .i_read_gpr_B_sel(dm_access_active ? i_dm_gpr_sel : rs2_sel), .o_read_gpr_B_data(rs2_data),
         .i_read_gpr_C_sel(rs1b_sel), .o_read_gpr_C_data(rs1b_data),       // (O4c) slot 1's sources
         .i_read_gpr_D_sel(rs2b_sel), .o_read_gpr_D_data(rs2b_data),
-        .o_read_gpr_E_data(rs1c_data), .o_read_gpr_F_data(rs2c_data),
+        .i_read_gpr_E_sel(rs1c_sel), .o_read_gpr_E_data(rs1c_data),
+        .i_read_gpr_F_sel(rs2c_sel), .o_read_gpr_F_data(rs2c_data),
         .i_load_gpr(dm_access_active ? i_dm_gpr_we : rf_we),
         .i_load_gpr_sel(dm_access_active ? i_dm_gpr_sel : rf_sel),
         .i_load_gpr_data(dm_access_active ? i_dm_gpr_wdata : rf_data),
@@ -1785,6 +1814,7 @@ module core
     logic [ROB_DEPTH-1:0] src_wait_a_q, src_wait_b_q;
     wire [SRCW-1:0] s_new = alloc_tag[SRCW-1:0];
     wire [SRCW-1:0] s_new1 = alloc_tag1[SRCW-1:0];
+    wire [SRCW-1:0] s_new2 = alloc_tag2[SRCW-1:0];       // (W3f) the third dispatched uop's
     wire [SRCW-1:0] s_alu = alu_req.tag[SRCW-1:0], s_bru = bru_req.tag[SRCW-1:0], s_div = div_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_fpu = fpu_req.tag[SRCW-1:0], s_eng = eng_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_alu1 = alu1_req.tag[SRCW-1:0];
@@ -1817,6 +1847,12 @@ module core
             src_b_q[s_new1]      <= src1_b.value;
             src_wait_a_q[s_new1] <= !src1_a.rdy;
             src_wait_b_q[s_new1] <= !src1_b.rdy;
+        end
+        if (alloc3_valid) begin                  // (W3f) the third's
+            src_a_q[s_new2]      <= src2_a.value;
+            src_b_q[s_new2]      <= src2_b.value;
+            src_wait_a_q[s_new2] <= !src2_a.rdy;
+            src_wait_b_q[s_new2] <= !src2_b.rdy;
         end
     end
     wire [63:0] c_rs1_rdata = (c_rs1_addr != 5'b0) ? src_a_q[head_tag[SRCW-1:0]] : 64'b0;
@@ -2180,7 +2216,7 @@ module core
     endfunction
     wire [RIW:0] rob_h = rob0.head_q;
     wire [RIW:0] rob_t = rob0.tail_q;
-    wire [RIW:0] rob_ta = rob0.tail_q + (RIW + 1)'(alloc_valid) + (RIW + 1)'(alloc2_valid);
+    wire [RIW:0] rob_ta = rob0.tail_q + (RIW + 1)'(alloc_valid) + (RIW + 1)'(alloc2_valid) + (RIW + 1)'(alloc3_valid);
     // (W3r) no two buses carry one tag in a cycle (qv_pkg's wakeup rules take the lowest-numbered bus that does)
     function automatic logic bus_unique(input qv_buses_t b);
         logic     u;
@@ -2222,7 +2258,7 @@ module core
             assert (!(wb_bus.valid && kill_vec[wb_bus.tag]) && !(wbp_bus.valid && kill_vec[wbp_bus.tag])
                     && !(lsu_wb.valid && kill_vec[lsu_wb.tag]) && !(div_wb.valid && kill_vec[div_wb.tag])
                     && !(fpu_wb.valid && kill_vec[fpu_wb.tag]));
-            assert (!issue_fire && !issue_fire2 && !alloc_valid && !alloc2_valid);
+            assert (!issue_fire && !issue_fire2 && !alloc_valid && !alloc2_valid && !issue_fire3 && !alloc3_valid);
             assert (rob_holds(xr_kill_tag, rob_h, rob_t) && rob0.complete_q[xr_kill_tag[RIW-1:0]]
                     && rob0.mispredict_q[xr_kill_tag[RIW-1:0]] && rob0.recovered_q[xr_kill_tag[RIW-1:0]]);
             if (!XR_EARLY) assert (fetch_redirect && fetch_redirect_pc == rob0.next_pc_q[xr_kill_tag[RIW-1:0]]);
