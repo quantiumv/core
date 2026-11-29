@@ -33,7 +33,8 @@
 module qv_align_hint_tb #(
     parameter bit ONE_OK = 1'b0,
     parameter bit WIN    = 1'b0,        // (O8b) qv_align2, with the entry behind the head in its window
-    parameter bit THREE  = 1'b0         // (W3f) ... and its third slot (with WIN)
+    parameter bit THREE  = 1'b0,        // (W3f) ... and its third slot (with WIN)
+    parameter bit ONE_COND = 1'b0       // (O8a) ... and at most one conditional branch a cycle (with WIN)
 );
     import qv_pkg::*;
 
@@ -113,7 +114,7 @@ module qv_align_hint_tb #(
     logic [1:0]  buf1_hoff;
     generate
         if (WIN) begin : g_win
-            qv_align2 #(.ONE_OK(ONE_OK), .THREE(THREE)) align0 (
+            qv_align2 #(.ONE_OK(ONE_OK), .THREE(THREE), .ONE_COND(ONE_COND)) align0 (
                 .clk(clk), .rst(rst), .i_flush(flush),
                 .i_buf_valid(buf_valid), .i_buf_pc(buf_pc), .i_buf_data(buf_data), .i_buf_err(buf_err),
                 .i_buf_hint(buf_hint), .i_buf_hoff(buf_hoff), .i_buf_hx(buf_hx), .i_buf_htgt(buf_htgt),
@@ -458,8 +459,17 @@ module qv_align_hint_tb #(
     int n_pair_next = 0, n_pair_cross = 0;
     // (THREE) groups of three, the third one in the next dword, and the redirect for the next entry's hint that no
     // instruction of a group that used up both entries confirmed
-    int n_trip = 0, n_trip_next = 0, n_hint8 = 0, n_ord_errs = 0;
+    int n_trip = 0, n_trip_next = 0, n_hint8 = 0, n_ord_errs = 0, n_cond_errs = 0, n_cond_grp = 0;
     always @(posedge clk) begin
+        if (!rst && !flush && !restart) begin
+            int nc;
+            nc = int'(p0_valid && cond_at[p0_data.pc[11:1]]) + int'(p1_valid && cond_at[p1_data.pc[11:1]])
+               + int'(p2_valid && cond_at[p2_data.pc[11:1]]);
+            if (nc > 1) n_cond_grp++;
+            if (ONE_COND && nc > 1) begin
+                n_cond_errs++; $display("HINT_TB: %0d conditional branches out in one cycle with ONE_COND", nc);
+            end
+        end
         if (!rst && !flush && !restart && p0_valid && p1_valid) begin
             if (p0_data.pc[63:3] == buf_pc[63:3] && p1_data.pc[63:3] == buf_pc[63:3] + 61'd1) n_pair_next++;
             if (!p1_data.rvc && p1_data.pc[2:1] == 2'b11) n_pair_cross++;
@@ -703,6 +713,8 @@ module qv_align_hint_tb #(
             check("one dword at a time: no pair across a dword boundary", 64'(n_pair_next), 64'd0);
         end
         check("slot 2 follows slot 1", 64'(n_ord_errs), 64'd0);
+        check("one conditional a cycle with ONE_COND", 64'(n_cond_errs), 64'd0);
+        if (WIN && !ONE_COND) check("... and more without it", 64'(n_cond_grp > 50), 64'd1);
         if (THREE) begin
             check("groups of three went out", 64'(n_trip > 2000), 64'd1);
             check("... with the third in the next dword", 64'(n_trip_next > 500), 64'd1);
