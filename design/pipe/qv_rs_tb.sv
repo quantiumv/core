@@ -220,6 +220,7 @@ module qv_rs_tb #(
     // ---------------- coverage ----------------
     int n_p1, n_p1_mul_skip, n_p1_flush, n_kill, n_killed, n_kill_sel;
     int n_p2 = 0, n_p2_all = 0;                   // (ALU_PORTS 3) the third port's picks, and cycles all three took one
+    int n_p2_flush = 0;                           // ... and flushes with a port-2 candidate
     int n_push3 = 0;
     int n_push, n_push2, n_ab, n_alu, n_bru, n_div, n_fpu, n_fds, n_flush, n_capture, n_same, n_late, n_ooo, n_div_hold,
         n_fds_hold, n_full;
@@ -261,7 +262,7 @@ module qv_rs_tb #(
 
         for (t = 0; t < CYCLES; t++) begin
             // ---- inputs for cycle t ----
-            flush = ($urandom % ((ALU_PORTS > 1) ? 100 : 400)) == 0;   // (two ports: more flushes, with a port-1 pick)
+            flush = ($urandom % ((ALU_PORTS > 2) ? 50 : (ALU_PORTS > 1) ? 100 : 400)) == 0;   // (two ports: more flushes, with a port-1 pick)
             wb = '0; wbl = '0; wbd = '0; wbf = '0; wbc = '0; wbp = '0; wbq = '0;
             for (int bb = 0; bb < 7; bb++) begin
                 int s;
@@ -406,6 +407,7 @@ module qv_rs_tb #(
                     end
                 end
             if (flush && f_p1) n_p1_flush++;
+            if (flush && f_p2) n_p2_flush++;
             if (flush) begin f_ab = 1'b0; x_div = 1'b0; f_fpu = 1'b0; f_p1 = 1'b0; f_p2 = 1'b0; end
             x_fpu = f_fpu;
 
@@ -541,6 +543,7 @@ module qv_rs_tb #(
             $display("qv_rs_tb: third ALU port %0d, %0d of them with all three ports taken", n_p2, n_p2_all);
             check("coverage: the third ALU port issued", b(n_p2 > ((DEPTH > 3) ? 100 : 20)), 1);
             check("coverage: all three ALU ports in one cycle", b(n_p2_all > ((DEPTH > 3) ? 20 : 10)), 1);
+            if (DEPTH > 4) check("coverage: a flush with a port-2 candidate", b(n_p2_flush > 2), 1);
         end else begin
             check("no third ALU port below ALU_PORTS 3", b(n_p2), 0);
         end

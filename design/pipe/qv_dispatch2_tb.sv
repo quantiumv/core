@@ -1073,6 +1073,34 @@ module qv_dispatch2_tb #(
             end
         end
 
+        // ---- T6 (W3g, ALU_PORTS 3): three on three ports in one cycle, port 2's result bypassed to a whole group ----
+        if (ALU_PORTS > 2 && DISPATCH_W > 2 && ROB_DEPTH >= 8) begin
+            for (j0 = 0; j0 < 2; j0++) begin
+                begin_script();
+                push(mk(`ADD, 5, 0, 0, 64'd7, 0, 0, 64'd0), 3);       // x5 = 7   (port 0)  } a group of three,
+                push(mk(`ADD, 8, 0, 0, 64'd2, 0, 0, 64'd0), 0);       // x8 = 2   (port 1)  } after a bubble
+                push(mk(`ADD, 9, 0, 0, 64'd1, 0, 0, 64'd0), 0);       // x9 = 1   (port 2)  }
+                if (j0 == 0) begin
+                    push(mk(`ADD, 6, 9, 1, 0, 0, 0, 64'd1), 0);       // x6 = x9 + 1   slot 0, rs1  } the next group
+                    push(mk(`SUB, 7, 0, 0, 64'd3, 9, 1, 0), 0);       // x7 = 3 - x9   slot 1, rs2  }
+                    push(mk(`ADD, 4, 9, 1, 0, 0, 0, 64'd5), 0);       // x4 = x9 + 5   slot 2, rs1  }
+                end else begin
+                    push(mk(`SUB, 6, 0, 0, 64'd3, 9, 1, 0), 0);       // x6 = 3 - x9   slot 0, rs2
+                    push(mk(`ADD, 7, 9, 1, 0, 0, 0, 64'd1), 0);       // x7 = x9 + 1   slot 1, rs1
+                    push(mk(`SUB, 4, 0, 0, 64'd8, 9, 1, 0), 0);       // x4 = 8 - x9   slot 2, rs2
+                end
+                run_script($sformatf("T6.%0d", j0), 200);
+                check($sformatf("T6.%0d: the first group executes on the three ports in one cycle", j0),
+                      64'((exec_cyc[1] == exec_cyc[0]) && (exec_cyc[2] == exec_cyc[0])), 64'd1);
+                check($sformatf("T6.%0d: the second group dispatches in one cycle", j0),
+                      64'((issue_cyc[4] == issue_cyc[3]) && (issue_cyc[5] == issue_cyc[3])), 64'd1);
+                for (int q = 3; q < 6; q++)
+                    check($sformatf("T6.%0d: slot %0d takes port 2's result %s", j0, q - 3,
+                                    BYPASS_EN ? "the next cycle" : "a cycle later"),
+                          exec_cyc[q] - exec_cyc[2], BYPASS_EN ? 64'd1 : 64'd2);
+            end
+        end
+
         // ---- R1: random dense-hazard stream with bubbles (and CSR reads with CSR_LATE) ----
         begin_script();
         for (i = 0; i < 1500; i++) begin
