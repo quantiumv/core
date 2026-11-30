@@ -78,7 +78,7 @@ module qv_issue #(
     parameter int RS_DEPTH  = 0,                // reservation-station entries (O1); 0: none
     parameter bit LSQ_WAIT  = 1'b0,             // a memory op's operands may wait in the load/store queue (O1c)
     parameter int DISPATCH_W = 1,               // O4c: 2 dispatches a second uop in the same cycle when it may
-    parameter int ALU_PORTS  = 1,               // O4d: 2 adds a second ALU port (no branch, no multiply)
+    parameter int ALU_PORTS  = 1,               // O4d: 2 adds a second ALU port (no branch, no multiply); W3g: 3
     parameter bit MEM2       = 1'b0             // W3c: two memory engines: a pair may hold two memory ops
 ) (
     input  logic                             clk,
@@ -246,6 +246,7 @@ module qv_issue #(
 
     // O4d: the second ALU port: its request, and its writeback
     output qv_pkg::fu_req_t                  o_alu1_req,
+    output qv_pkg::fu_req_t                  o_alu2_req,      // (W3g) the third ALU port's
     input  qv_pkg::wb_t                      i_wbp = '0,
     input  qv_pkg::wb_t                      i_wbq = '0       // (W3g) the third ALU port's writeback
 );
@@ -473,21 +474,22 @@ module qv_issue #(
     wire fpu_ds = (qv_fp_op_e'(i_uop.fp_op) == QV_FP_DIV) || (qv_fp_op_e'(i_uop.fp_op) == QV_FP_SQRT);
 
     // the station's view of the ports (all 0 without one)
-    logic     rs_room, rs_room2, rs_has_div, rs_has_fds, rs_sel_ab, rs_sel_div, rs_sel_fpu, rs_sel_p1;
+    logic     rs_room, rs_room2, rs_has_div, rs_has_fds, rs_sel_ab, rs_sel_div, rs_sel_fpu, rs_sel_p1, rs_sel_p2;
     logic     rs_room3;                                         // (W3f) room for three
-    fu_req_t  rs_alu_req, rs_bru_req, rs_div_req, rs_alu1_req;
+    fu_req_t  rs_alu_req, rs_bru_req, rs_div_req, rs_alu1_req, rs_alu2_req;
     fpu_req_t rs_fpu_req;
 
     // straight to the unit: operands ready and the unit's port free (not taken by the station; a divide or an FP
     // divide/square root also waits for every one of its kind in the station, which keeps them in program order)
-    // (O4d) or, for a plain ALU uop (no branch, no multiply), port 1 when the station took port 0
+    // (O4d) or, for a plain ALU uop (no branch, no multiply), port 1 when the station took port 0 (W3g: or port 2)
     wire plain0 = !to_bru && !to_lsu && !to_div && !to_fpu && !qv_is_mul(i_uop.alu_op);
     wire p1_ok0 = (ALU_PORTS > 1) && plain0 && !rs_sel_p1;
+    wire p2_ok0 = (ALU_PORTS > 2) && plain0 && !rs_sel_p2;
     wire direct = a_ready && b_ready && c_ready
                && (to_lsu ? i_lsu_free
                    : to_div ? (i_div_free && !rs_has_div)
                    : to_fpu ? (!rs_sel_fpu && (!fpu_ds || (i_fpu_ds_free && !rs_has_fds)))
-                   :          (!rs_sel_ab || p1_ok0));
+                   :          (!rs_sel_ab || p1_ok0 || p2_ok0));
     wire to_rs  = (RS_DEPTH > 0) && !to_lsu && !direct;
     // (LSQ_WAIT) a memory op needs only room in the queue: its operands may wait there
     wire to_lsq = LSQ_WAIT && to_lsu && i_lsu_free;
@@ -509,7 +511,8 @@ module qv_issue #(
     wire to_fpu1 = (i_uop1.fu == QV_FU_FPU);
     // slot 0 takes the ALU/BRU port (or the FPU's) straight to its unit this cycle
     wire s0_ab   = o_issue && direct && !to_lsu && !to_div && !to_fpu;     // slot 0 takes an ALU port:
-    wire s0_p1   = s0_ab && rs_sel_ab;                                       // port 1 (the station has port 0)
+    wire s0_p1   = s0_ab && rs_sel_ab && p1_ok0;                             // port 1 (the station has port 0)
+    wire s0_p2   = s0_ab && rs_sel_ab && !p1_ok0;                            // (W3g) port 2 (it has 0 and 1)
     wire s0_p0   = s0_ab && !rs_sel_ab;                                      // port 0
     wire s0_fpu  = o_issue && direct && to_fpu;
     // (O4d) the ALU ports left for slot 1: port 0, or (a plain ALU uop) port 1
@@ -518,10 +521,11 @@ module qv_issue #(
     wire mem_pair = MEM2 && to_lsu && to_lsu1;
     wire p0_ok1  = !rs_sel_ab && !s0_p0;
     wire p1_ok1  = (ALU_PORTS > 1) && plain1 && !rs_sel_p1 && !s0_p1;
+    wire p2_ok1  = (ALU_PORTS > 2) && plain1 && !rs_sel_p2 && !s0_p2;
     wire direct1 = a1_ready && b1_ready && c1_ready
                 && (to_lsu1 ? (mem_pair ? i_lsu_free2 : i_lsu_free)
                     : to_fpu1 ? (!rs_sel_fpu && !s0_fpu)
-                    :           (p0_ok1 || p1_ok1));
+                    :           (p0_ok1 || p1_ok1 || p2_ok1));
     wire to_rs1  = (RS_DEPTH > 0) && !to_lsu1 && !direct1;
     wire to_lsq1 = LSQ_WAIT && to_lsu1 && (mem_pair ? i_lsu_free2 : i_lsu_free);
     wire rs_ok1  = (o_issue && to_rs) ? rs_room2 : rs_room;     // the station's room behind slot 0's push
@@ -537,18 +541,20 @@ module qv_issue #(
     wire to_bru2 = (i_uop2.fu == QV_FU_BRU);
     wire to_lsu2 = (i_uop2.fu == QV_FU_LSU);
     wire to_fpu2 = (i_uop2.fu == QV_FU_FPU);
-    wire s1_ab   = o_issue2 && direct1 && !to_lsu1 && !to_fpu1;    // slot 1 takes an ALU port: port 0, else port 1
+    wire s1_ab   = o_issue2 && direct1 && !to_lsu1 && !to_fpu1;    // slot 1 takes an ALU port: port 0, else 1, else 2
     wire s1_p0   = s1_ab && p0_ok1;
-    wire s1_p1   = s1_ab && !p0_ok1;
+    wire s1_p1   = s1_ab && !p0_ok1 && p1_ok1;
+    wire s1_p2   = s1_ab && !p0_ok1 && !p1_ok1;
     wire s1_fpu  = o_issue2 && direct1 && to_fpu1;
     wire plain2  = !to_bru2 && !to_lsu2 && !to_fpu2 && !qv_is_mul(i_uop2.alu_op);
     wire m2_2nd  = to_lsu || to_lsu1;                                // an older memory op in the group
     wire p0_ok2  = !rs_sel_ab && !s0_p0 && !s1_p0;
     wire p1_ok2  = (ALU_PORTS > 1) && plain2 && !rs_sel_p1 && !s0_p1 && !s1_p1;
+    wire p2_ok2  = (ALU_PORTS > 2) && plain2 && !rs_sel_p2 && !s0_p2 && !s1_p2;
     wire direct2 = a2_ready && b2_ready && c2_ready
                 && (to_lsu2 ? (m2_2nd ? i_lsu_free2 : i_lsu_free)
                     : to_fpu2 ? (!rs_sel_fpu && !s0_fpu && !s1_fpu)
-                    :           (p0_ok2 || p1_ok2));
+                    :           (p0_ok2 || p1_ok2 || p2_ok2));
     wire to_rs2  = (RS_DEPTH > 0) && !to_lsu2 && !direct2;
     wire to_lsq2 = LSQ_WAIT && to_lsu2 && (m2_2nd ? i_lsu_free2 : i_lsu_free);
     wire [1:0] n_rs_old = 2'(o_issue && to_rs) + 2'(o_issue2 && to_rs1);
@@ -723,9 +729,11 @@ module qv_issue #(
         req.fp        = i_uop.rd_fp;
 
         o_alu_req       = req;
-        o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1;
+        o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1 && !s0_p2;
         o_alu1_req       = req;                                  // (O4d) slot 0 on port 1
         o_alu1_req.valid = s0_p1;
+        o_alu2_req       = req;                                  // (W3g) slot 0 on port 2
+        o_alu2_req.valid = s0_p2;
         o_bru_req       = req;
         o_bru_req.valid = o_issue && direct && to_bru;
         o_lsu_req       = req;
@@ -762,8 +770,11 @@ module qv_issue #(
         if (o_issue2 && direct1 && !to_bru1 && !to_lsu1 && !to_fpu1 && p0_ok1) begin
             o_alu_req = req1; o_alu_req.valid = 1'b1;
         end
-        if (o_issue2 && direct1 && !to_bru1 && !to_lsu1 && !to_fpu1 && !p0_ok1) begin      // (O4d) port 1
+        if (o_issue2 && direct1 && !to_bru1 && !to_lsu1 && !to_fpu1 && !p0_ok1 && p1_ok1) begin      // (O4d) port 1
             o_alu1_req = req1; o_alu1_req.valid = 1'b1;
+        end
+        if (o_issue2 && direct1 && !to_bru1 && !to_lsu1 && !to_fpu1 && !p0_ok1 && !p1_ok1) begin     // (W3g) port 2
+            o_alu2_req = req1; o_alu2_req.valid = 1'b1;
         end
         if (o_issue2 && direct1 && to_bru1) begin
             o_bru_req = req1; o_bru_req.valid = 1'b1;
@@ -803,8 +814,11 @@ module qv_issue #(
         if (o_issue3 && direct2 && !to_bru2 && !to_lsu2 && !to_fpu2 && p0_ok2) begin
             o_alu_req = req2; o_alu_req.valid = 1'b1;
         end
-        if (o_issue3 && direct2 && !to_bru2 && !to_lsu2 && !to_fpu2 && !p0_ok2) begin
+        if (o_issue3 && direct2 && !to_bru2 && !to_lsu2 && !to_fpu2 && !p0_ok2 && p1_ok2) begin
             o_alu1_req = req2; o_alu1_req.valid = 1'b1;
+        end
+        if (o_issue3 && direct2 && !to_bru2 && !to_lsu2 && !to_fpu2 && !p0_ok2 && !p1_ok2) begin     // (W3g) port 2
+            o_alu2_req = req2; o_alu2_req.valid = 1'b1;
         end
         if (o_issue3 && direct2 && to_bru2) begin
             o_bru_req = req2; o_bru_req.valid = 1'b1;
@@ -835,6 +849,7 @@ module qv_issue #(
         end
         if (rs_sel_div) o_div_req = rs_div_req;
         if (rs_sel_p1)  o_alu1_req = rs_alu1_req;
+        if (rs_sel_p2)  o_alu2_req = rs_alu2_req;
         if (rs_sel_fpu) o_fpu_req = rs_fpu_req;
     end
 
@@ -908,7 +923,8 @@ module qv_issue #(
                 .i_div_free(i_div_free), .i_fpu_ds_free(i_fpu_ds_free),
                 .o_sel_ab(rs_sel_ab), .o_sel_div(rs_sel_div), .o_sel_fpu(rs_sel_fpu),
                 .o_alu_req(rs_alu_req), .o_bru_req(rs_bru_req), .o_div_req(rs_div_req), .o_fpu_req(rs_fpu_req),
-                .o_sel_p1(rs_sel_p1), .o_alu1_req(rs_alu1_req)
+                .o_sel_p1(rs_sel_p1), .o_alu1_req(rs_alu1_req),
+                .o_sel_p2(rs_sel_p2), .o_alu2_req(rs_alu2_req)
             );
         end else begin : g_nors
             assign rs_room    = 1'b0;
@@ -926,6 +942,8 @@ module qv_issue #(
             assign rs_fpu_req = '0;
             assign rs_sel_p1  = 1'b0;
             assign rs_alu1_req = '0;
+            assign rs_sel_p2  = 1'b0;
+            assign rs_alu2_req = '0;
         end
     endgenerate
 

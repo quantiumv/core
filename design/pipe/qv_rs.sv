@@ -34,12 +34,14 @@
  * ALU_PORTS 2 (O4d): a second ALU port takes the oldest ready ALU entry that needs no multiplier, other than the
  * one port 0 takes (port 0 keeps every branch and multiply: R6 of the O4 plan). Its writeback (i_wbp) wakes
  * operands and is a same-cycle source, as port 0's is.
+ * ALU_PORTS 3 (W3g): a third port, likewise, takes the oldest such entry that neither port 0 nor port 1 takes; its
+ * writeback is i_wbq.
  */
 module qv_rs #(
     parameter int DEPTH      = 4,               // >= 1
     parameter bit BYPASS_EN  = 1'b1,
     parameter bit LSU_BYPASS = 1'b0,
-    parameter int ALU_PORTS  = 1                // O4d: 2 adds a second ALU port (no branch, no multiply)
+    parameter int ALU_PORTS  = 1                // O4d: 2 adds a second ALU port (no branch, no multiply); W3g: 3
 ) (
     input  logic                             clk,
     input  logic                             rst,
@@ -86,7 +88,10 @@ module qv_rs #(
     output qv_pkg::fpu_req_t                 o_fpu_req,
     // O4d: the second ALU port
     output logic                             o_sel_p1,         // ... is taken by an entry this cycle
-    output qv_pkg::fu_req_t                  o_alu1_req
+    output qv_pkg::fu_req_t                  o_alu1_req,
+    // W3g: the third ALU port
+    output logic                             o_sel_p2,
+    output qv_pkg::fu_req_t                  o_alu2_req
 );
     import qv_pkg::*;
 
@@ -121,6 +126,8 @@ module qv_rs #(
     logic        ab_f, div_f, fds_f, fpu_f;    // ... exists
     int          p1_i;                         // (O4d) the second ALU port's entry
     logic        p1_f;
+    int          p2_i;                         // (W3g) the third's
+    logic        p2_f;
 
     always_comb begin
         /* verilator lint_off UNUSEDSIGNAL */
@@ -155,13 +162,21 @@ module qv_rs #(
                 if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)) begin
                     p1_f = 1'b1; p1_i = i;
                 end
+        p2_f = 1'b0; p2_i = 0;
+        if (ALU_PORTS > 2)
+            for (int i = DEPTH - 1; i >= 0; i--)
+                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)
+                        && !(p1_f && i == p1_i)) begin
+                    p2_f = 1'b1; p2_i = i;
+                end
         o_sel_ab  = !i_flush && ab_f;
         o_sel_div = !i_flush && div_f && ready[div_i] && i_div_free;
         o_sel_fpu = !i_flush && fpu_f;
         o_sel_p1  = !i_flush && p1_f;
+        o_sel_p2  = !i_flush && p2_f;
         for (int i = 0; i < DEPTH; i++)
             issued[i] = (o_sel_ab && i == ab_i) || (o_sel_div && i == div_i) || (o_sel_fpu && i == fpu_i)
-                     || (o_sel_p1 && i == p1_i);
+                     || (o_sel_p1 && i == p1_i) || (o_sel_p2 && i == p2_i);
         o_has_div = div_f;
         o_has_fds = fds_f;
     end
@@ -194,11 +209,16 @@ module qv_rs #(
         o_div_req = '0;
         o_fpu_req = '0;
         o_alu1_req = '0;
+        o_alu2_req = '0;
         for (int i = 0; i < DEPTH; i++) begin
             x = e_q[i];
             if (i == p1_i) begin
                 o_alu1_req       = mk_req(x, va[i], vb[i]);
                 o_alu1_req.valid = o_sel_p1;
+            end
+            if (i == p2_i) begin
+                o_alu2_req       = mk_req(x, va[i], vb[i]);
+                o_alu2_req.valid = o_sel_p2;
             end
             if (i == ab_i) begin
                 o_alu_req       = mk_req(x, va[i], vb[i]);

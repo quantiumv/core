@@ -361,7 +361,7 @@ module core
     parameter int DC_WORDS  = `QV_PIPE_DC_WORDS,     // ... dwords a line (a power of 2)
     parameter int COMMIT_W   = `QV_PIPE_COMMIT_W,    // instructions retired a cycle (1 to 3): the RVFI channels
     parameter int DISPATCH_W = `QV_PIPE_DISPATCH_W,  // instructions dispatched a cycle (1 to 3)
-    parameter int ALU_PORTS  = `QV_PIPE_ALU_PORTS,   // ALU issue ports (1 or 2)
+    parameter int ALU_PORTS  = `QV_PIPE_ALU_PORTS,   // ALU issue ports (1 to 3)
     parameter bit SB_YIELD_READY = `QV_PIPE_SB_YIELD_READY,   // the store buffer yields to any ready LSU access (P9d)
     parameter bit SB_PIPE   = `QV_PIPE_SB_PIPE,      // (W3a) the store buffer drains a beat a cycle
     parameter int MEM_ENGINES = `QV_PIPE_MEM_ENGINES, // (W3c) memory engines, 1 or 2 (2 needs the queue)
@@ -966,6 +966,7 @@ module core
     fu_req_t                 alu_req, bru_req, lsu_req, div_req;
     /* verilator lint_off UNUSEDSIGNAL */
     fu_req_t                 alu1_req;                // (O4d) the second ALU port's request (unread with one port)
+    fu_req_t                 alu2_req;                // (W3g) the third's (unread with fewer)
     /* verilator lint_on UNUSEDSIGNAL */
     /* verilator lint_off UNUSEDSIGNAL */
     rs_opnd_t                lsu_opa, lsu_opb;     // the dispatching uop's operands, as issue resolved them (the queue reads a memory op's, O1c)
@@ -1034,7 +1035,7 @@ module core
         .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
         .i_kill(xr_kill), .i_surv_live(surv_live), .i_surv_tag(surv_tag), .i_surv_rd(surv_rd),
         .i_surv_int(surv_int), .i_surv_fp(surv_fp), .i_surv_csr(surv_csr),
-        .o_alu1_req(alu1_req), .i_wbp(wbp_bus), .i_wbq(wbq_bus),
+        .o_alu1_req(alu1_req), .o_alu2_req(alu2_req), .i_wbp(wbp_bus), .i_wbq(wbq_bus),
         .i_uop_valid(uop_valid && !xr_kill), .i_uop(uop), .o_issue(issue_fire),
         .i_uop1_valid(uop1_valid && !xr_kill), .i_uop1(uop1), .i_pb_active(pb_active), .o_issue2(issue_fire2),
         .o_rs1b_sel(rs1b_sel), .o_rs2b_sel(rs2b_sel), .i_rs1b_data(rs1b_data), .i_rs2b_data(rs2b_data),
@@ -1141,7 +1142,15 @@ module core
             assign wbp_bus = '0;
         end
     endgenerate
-    assign wbq_bus = '0;                                  // (W3g) the third ALU port (wired in W3g-1)
+    // (W3g) the third ALU port: likewise
+    generate
+        if (ALU_PORTS > 2) begin : g_alu2
+            qv_exu_alu #(.HAS_MUL(1'b0)) exu_alu2 (.clk(clk), .rst(rst), .i_flush(flush), .i_req(alu2_req),
+                                                   .i_kill_vec(kill_vec), .o_wb(wbq_bus));
+        end else begin : g_noalu2
+            assign wbq_bus = '0;
+        end
+    endgenerate
     qv_exu_bru exu_bru0 (.clk(clk), .rst(rst), .i_flush(flush), .i_req(bru_req), .i_kill_vec(kill_vec), .o_wb(bru_wb));
 
     // Both units take one cycle and issue sends at most one uop per
@@ -1846,6 +1855,7 @@ module core
     wire [SRCW-1:0] s_alu = alu_req.tag[SRCW-1:0], s_bru = bru_req.tag[SRCW-1:0], s_div = div_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_fpu = fpu_req.tag[SRCW-1:0], s_eng = eng_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_alu1 = alu1_req.tag[SRCW-1:0];
+    wire [SRCW-1:0] s_alu2 = alu2_req.tag[SRCW-1:0];
     wire [SRCW-1:0] s_eng1 = eng1_req.tag[SRCW-1:0];
     always_ff @(posedge clk) begin
         if (RS_DEPTH > 0) begin
@@ -1861,6 +1871,8 @@ module core
             if (eng_req.valid && src_wait_b_q[s_eng]) src_b_q[s_eng] <= eng_req.b;
             if (alu1_req.valid && src_wait_a_q[s_alu1]) src_a_q[s_alu1] <= alu1_req.a;      // (O4d)
             if (alu1_req.valid && src_wait_b_q[s_alu1]) src_b_q[s_alu1] <= alu1_req.b;
+            if (alu2_req.valid && src_wait_a_q[s_alu2]) src_a_q[s_alu2] <= alu2_req.a;      // (W3g)
+            if (alu2_req.valid && src_wait_b_q[s_alu2]) src_b_q[s_alu2] <= alu2_req.b;
             if (eng1_req.valid && src_wait_a_q[s_eng1]) src_a_q[s_eng1] <= eng1_req.a;      // (W3c)
             if (eng1_req.valid && src_wait_b_q[s_eng1]) src_b_q[s_eng1] <= eng1_req.b;
         end
@@ -2022,9 +2034,9 @@ module core
         end
     endgenerate
     // O4: the width knobs whose paths exist so far (W3r: checked at elaboration, so it holds under synthesis too)
-    if (COMMIT_W < 1 || COMMIT_W > 3 || DISPATCH_W < 1 || DISPATCH_W > 3 || ALU_PORTS < 1 || ALU_PORTS > 2)
+    if (COMMIT_W < 1 || COMMIT_W > 3 || DISPATCH_W < 1 || DISPATCH_W > 3 || ALU_PORTS < 1 || ALU_PORTS > 3)
     begin : g_width_range
-        $error("core: COMMIT_W and DISPATCH_W must be 1 to 3, ALU_PORTS 1 or 2");
+        $error("core: COMMIT_W, DISPATCH_W and ALU_PORTS must be 1 to 3");
     end
     // W3r: qv_pkg's bus functions are written out for its eight buses (W3g: three ALU ports)
     if (MEM_ENGINES < 1 || MEM_ENGINES > 2 || (MEM_ENGINES > 1 && LSQ_DEPTH < 2)) begin : g_mem_range
@@ -2269,21 +2281,28 @@ module core
         if (alu1_req.valid) assert (rob_holds(alu1_req.tag, rob_h, rob_ta) && !qv_is_mul(alu1_req.op));
         if (alu1_req.valid && alu_req.valid) assert (alu1_req.tag != alu_req.tag);
         if (alu1_req.valid && bru_req.valid) assert (alu1_req.tag != bru_req.tag);
+        if (alu2_req.valid) assert (rob_holds(alu2_req.tag, rob_h, rob_ta) && !qv_is_mul(alu2_req.op));     // (W3g)
+        if (alu2_req.valid && alu_req.valid) assert (alu2_req.tag != alu_req.tag);
+        if (alu2_req.valid && bru_req.valid) assert (alu2_req.tag != bru_req.tag);
+        if (alu2_req.valid && alu1_req.valid) assert (alu2_req.tag != alu1_req.tag);
         if (wb_bus.valid) assert (rob_holds(wb_bus.tag, rob_h, rob_t) && !rob0.complete_q[wb_bus.tag[RIW-1:0]]);
         if (lsu_wb.valid) assert (rob_holds(lsu_wb.tag, rob_h, rob_t) && !rob0.complete_q[lsu_wb.tag[RIW-1:0]]);
         if (div_wb.valid) assert (rob_holds(div_wb.tag, rob_h, rob_t) && !rob0.complete_q[div_wb.tag[RIW-1:0]]);
         if (fpu_wb.valid) assert (rob_holds(fpu_wb.tag, rob_h, rob_t) && !rob0.complete_q[fpu_wb.tag[RIW-1:0]]);
         if (wbp_bus.valid) assert (rob_holds(wbp_bus.tag, rob_h, rob_t) && !rob0.complete_q[wbp_bus.tag[RIW-1:0]]
                                    && !(wb_bus.valid && wb_bus.tag == wbp_bus.tag));
+        if (wbq_bus.valid) assert (rob_holds(wbq_bus.tag, rob_h, rob_t) && !rob0.complete_q[wbq_bus.tag[RIW-1:0]]);
         assert (bus_unique(qv_mkbus(wb_bus, wbp_bus, wbq_bus, lsu_wb, lsu1_wb, div_wb, fpu_wb, c_bus)));
         // (O3) recovery at execute. In the kill cycle nothing carries a killed tag (no unit request, no offer to the
         // LSU, no writeback: a killed tag is about to be given to a new uop), nothing is dispatched, and the branch is
         // a live, complete, recovered mispredict whose resolved target fetch restarts at
         if (xr_kill) begin
             assert (!(alu_req.valid && kill_vec[alu_req.tag]) && !(alu1_req.valid && kill_vec[alu1_req.tag])
+                    && !(alu2_req.valid && kill_vec[alu2_req.tag])
                     && !(bru_req.valid && kill_vec[bru_req.tag]) && !(div_req.valid && kill_vec[div_req.tag])
                     && !(fpu_req.valid && kill_vec[fpu_req.tag]) && !(eng_req.valid && kill_vec[eng_req.tag]));
             assert (!(wb_bus.valid && kill_vec[wb_bus.tag]) && !(wbp_bus.valid && kill_vec[wbp_bus.tag])
+                    && !(wbq_bus.valid && kill_vec[wbq_bus.tag])
                     && !(lsu_wb.valid && kill_vec[lsu_wb.tag]) && !(div_wb.valid && kill_vec[div_wb.tag])
                     && !(fpu_wb.valid && kill_vec[fpu_wb.tag]));
             assert (!issue_fire && !issue_fire2 && !alloc_valid && !alloc2_valid && !issue_fire3 && !alloc3_valid);
