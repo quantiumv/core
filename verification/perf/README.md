@@ -1364,6 +1364,74 @@ Knob on, over W3a, W3b and W3c on (SoC unless named; the model is W3.0's W3e ste
   reached their last step (15) and `unique_ch2` its last (24), each stopped there by the cap with no answer: none
   failed, and channel 2 is otherwise carried by lockstep and `commit_props`.
 
+### W3f: three dispatches (measured)
+
+With `QV_PIPE_DISPATCH_W=3` a group of up to three instructions goes from the aligner to the ROB in one cycle. The
+knob takes 1 to 3 and stays 2 until the flip (W3h); the third dispatch is meant to run with three commits.
+
+- **The aligner's third slot** (`qv_align2` `THREE`). A third instruction follows the second as the second follows the
+  first: one conditional branch a cycle (one global history), a predicted-taken one ends the group, a call in either
+  older slot is the target of a return in the third. Three instructions can use up both window entries without
+  confirming the second one's BTB hint (two never do): fetch is then sent back to that entry's successor, base + 16.
+- **Behind it.** The IQ pushes, shows and pops a third entry; decode holds and builds three (moved down by the number
+  issued); issue's slot 2 follows the pair rules against both older slots (the younger writer of a source wins, never
+  ready in its own cycle; the ports and station room the older two leave; at most one FP-touching uop and the memory
+  limits of the group; the alone classes in any slot). The ROB allocates a third entry with two more lookups, the
+  register file gets two read ports, the RAS and gshare a third op and history. The formal small configuration's IQ
+  holds 4 at three dispatches (at 2 no group of three can form).
+- With `DISPATCH_W` 1 or 2 nothing moves: all eight CSVs (M and S) are byte-identical to the committed ones. The W3
+  CSVs gain `disp3` (groups of three dispatched), `push3` (aligner pushes of three) and `held3_rob` / `held3_rule` (a
+  third uop held for the ROB's room or by a group rule), 0 at the defaults.
+
+Knob on, over W3a, W3b, W3c and three commits (SoC unless named; the model is W3.0's W3f step):
+
+| kernel | M SoC | S SoC | model, M / S | M flat SRAM | S flat SRAM | M `disp3` / `held3_rule` |
+|---|---|---|---|---|---|---|
+| memcpy | 464 -> 375 (-19.2 %) | 471 -> 377 (-20.0 %) | -20.2 / -20.0 | -1.3 % | -0.5 % | 149 / 1 |
+| crc32 | -0.0 % | -0.0 % | -0.1 / -0.1 | -0.0 % | +0.0 % (+1 cycle) | 266 / 3066 |
+| qsort | 4754 -> 4419 (-7.0 %) | 4882 -> 4596 (-5.9 %) | -9.9 / -6.4 | -4.3 % | -2.7 % | 1641 / 67 |
+| matmul | 2650 -> 2040 (-23.0 %) | 2662 -> 2101 (-21.1 %) | -21.0 / -21.0 | -4.8 % | -13.6 % | 1266 / 3 |
+| sieve | -0.8 % | -0.7 % | -0.4 / -0.6 | -0.0 % | -4.1 % | 1509 / 0 |
+| listchase | 1704 -> 1248 (-26.8 %) | +0.0 % | -26.2 / -25.3 | -25.6 % | -0.1 % | 535 / 10 |
+| mixedint | 2748 -> 1915 (-30.3 %) | 2749 -> 1973 (-28.2 %) | -30.6 / -30.1 | -2.6 % | -1.5 % | 1022 / 0 |
+| trap | -0.0 % | -0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 801 / 1800 |
+| fmatmul | -0.6 % | -0.8 % | -0.6 / -0.6 | -3.1 % | -1.6 % | 732 / 476 |
+| fpmix | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 37 / 8 |
+| geomean | -11.61 % | -8.30 % | -11.3 / -11.2 | -4.49 % | -2.49 % | |
+
+- **D8 holds in M**: W3.0 said -11.3, the build gives -11.6, and memcpy, matmul, listchase and mixedint are within 2
+  points of the model each (qsort 2.9).
+- **S misses by 2.9 points, all of it listchase**, which gains nothing in S (the model said -25.3; without listchase
+  S is -9.2 against the model's -9.3). Its head waits on memory for 776 cycles at two dispatches and at three:
+  listchase is a chain of dependent loads, and in S each one is translated at the head because its address does not
+  exist before (P10b's early probe needs it), which W3.0 does not model. Width cannot help it; a lookup in the
+  dispatch cycle (P10's follow-up) would.
+- On the flat SRAM fetch and data share one bus, so the third dispatch has less to feed (-4.5 / -2.5).
+- `held3_rule` is where a group rule keeps the third uop back: crc32's loop is one dependence chain (as the model
+  says, width does not move it), trap's handler is CSR ops, which dispatch alone.
+- **Three dispatches without the rungs** (`DISPATCH_W` 3 and `COMMIT_W` 3 over the defaults): -5.26 % M / -3.60 % S on
+  the SoC, -4.72 / -2.84 on the flat SRAM; one kernel loses one cycle (fpmix S SoC, +0.03 %), under the tolerance.
+- **W3a to W3f together** over the defaults: -16.32 % M / -9.52 % S on the SoC (W3.0 cumulative: -17.1 / -13.7).
+
+**The gate** (on `fb4e76d`; the proofs and the formal model on `cd168c3`):
+- Regress: 281 / 281 at the defaults and at W3f (every rung and three dispatches and commits).
+- Lint clean at W3f.
+- RVFI diff: 150 / 150 at W3f (50 seeds in each of the three configurations), 50 / 50 at three dispatches alone.
+- Lockstep, all passing: W3f with the main profile and `--triple` (new: groups shaped for three dispatches) 200 programs
+  in each of the four configurations; every W3 knob in `soc` (`--win16 --mem2 --mem-dense`) 100 each at delays 0 and
+  8; REF vs REF on the new stimulus 50 x 4.
+- Unit tests at three slots: `qv_fifo_tb`, `qv_rob_tb`, `qv_rs_tb`, `qv_ras_tb`, `qv_decode2_tb`, `qv_dispatch2_tb`
+  (rows at `DISPATCH_W` 3), `qv_align_hint_tb` (`THREE`, also with `ONE_COND`: a consumer that pops up to three a
+  cycle; 9,600 groups of three, 40 sends back for the second entry's hint).
+- Mutants: the leaves' third slot 19 / 19, `w3f_unit_issue` 18 / 18, `w3f_unit_align2` 15 / 16 with one equivalent
+  (slot 1 is never left out while slot 2 could go); `o4c_unit_decode2` and `o8b_unit_align2` re-anchored, all killed;
+  all 1587 patterns and 190 sed mutants match.
+- Module proofs: `align3` (the aligner's third slot against the program-order decode, the second entry's hint sent
+  back), `rs3` (the station's third push, depth 3) and `kill3` (the producer tables at three dispatches and three
+  retirements): prove, bmc and cover PASS; 13 new mutants caught.
+- riscv-formal `pipe-w3f` (new: `pipe-w3` at three dispatches): `causal_ch2` (1:45:35 CPU), `pc_bwd_ch2` (1:52:43) and
+  `cover` (1:52:18) PASS.
+
 ## CPI stack
 
 `perf_stack.sv` (instantiated by `perf_tb.sv`, not part of the reference build) splits every cycle of a
