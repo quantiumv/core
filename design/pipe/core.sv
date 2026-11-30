@@ -962,6 +962,7 @@ module core
     logic [63:0]             l1_value, l2_value;
     wb_t                     wb_bus;
     wb_t                     wbp_bus;                 // (O4d) the second ALU port's writeback ('0 without it)
+    wb_t                     wbq_bus;                 // (W3g) the third's
     fu_req_t                 alu_req, bru_req, lsu_req, div_req;
     /* verilator lint_off UNUSEDSIGNAL */
     fu_req_t                 alu1_req;                // (O4d) the second ALU port's request (unread with one port)
@@ -1033,7 +1034,7 @@ module core
         .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
         .i_kill(xr_kill), .i_surv_live(surv_live), .i_surv_tag(surv_tag), .i_surv_rd(surv_rd),
         .i_surv_int(surv_int), .i_surv_fp(surv_fp), .i_surv_csr(surv_csr),
-        .o_alu1_req(alu1_req), .i_wbp(wbp_bus),
+        .o_alu1_req(alu1_req), .i_wbp(wbp_bus), .i_wbq(wbq_bus),
         .i_uop_valid(uop_valid && !xr_kill), .i_uop(uop), .o_issue(issue_fire),
         .i_uop1_valid(uop1_valid && !xr_kill), .i_uop1(uop1), .i_pb_active(pb_active), .o_issue2(issue_fire2),
         .o_rs1b_sel(rs1b_sel), .o_rs2b_sel(rs2b_sel), .i_rs1b_data(rs1b_data), .i_rs2b_data(rs2b_data),
@@ -1113,7 +1114,7 @@ module core
         .o_empty(rob_empty), .i_wb(wb_bus), .i_wb2(lsu_wb), .i_wb3(div_wb),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
-        .i_wb4(fpu_wb), .i_wb5(wbp_bus), .i_wbl1(lsu1_wb),
+        .i_wb4(fpu_wb), .i_wb5(wbp_bus), .i_wb6(wbq_bus), .i_wbl1(lsu1_wb),
         .i_lookup3_tag(l3_tag), .o_lookup3_complete(l3_complete), .o_lookup3_value(l3_value),
         .o_head_valid(head_valid), .o_head_entry(head_entry), .o_head_tag(head_tag),
         .o_head_ctrl(head_ctrl), .i_commit_pop(commit_pop),
@@ -1140,6 +1141,7 @@ module core
             assign wbp_bus = '0;
         end
     endgenerate
+    assign wbq_bus = '0;                                  // (W3g) the third ALU port (wired in W3g-1)
     qv_exu_bru exu_bru0 (.clk(clk), .rst(rst), .i_flush(flush), .i_req(bru_req), .i_kill_vec(kill_vec), .o_wb(bru_wb));
 
     // Both units take one cycle and issue sends at most one uop per
@@ -1425,7 +1427,7 @@ module core
                 .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),
                 .i_kill(xr_kill), .i_kill_tag(xr_kill_tag),
                 .i_req(lsu_req), .o_free(lsu_free), .i_opa(lsu_opa), .i_opb(lsu_opb),
-                .i_wb(wb_bus), .i_wbp(wbp_bus), .i_wbd(div_wb), .i_wbf(fpu_wb), .i_wbc(c_bus),
+                .i_wb(wb_bus), .i_wbp(wbp_bus), .i_wbq(wbq_bus), .i_wbd(div_wb), .i_wbf(fpu_wb), .i_wbc(c_bus),
                 .o_eng_req(eng_req), .i_eng_take(eng_take), .i_eng_wb(lsu_wb), .i_eng_res(eng_res),
                 .i_pop(commit_pop), .i_pop_tag(head_tag), .o_head_res(lsq_res0),
                 .i_pop2(commit_pop2), .i_pop2_tag(head1_tag), .o_head1_res(lsq_res1),
@@ -1461,7 +1463,7 @@ module core
                 .i_kill(xr_kill), .i_kill_tag(xr_kill_tag),
                 .i_req(lsu_req), .o_free(lsu_free), .i_opa(lsu_opa), .i_opb(lsu_opb),
                 .i_req2(lsu_req1), .o_free2(lsu_free2), .i_opa2(lsu_opa1), .i_opb2(lsu_opb1),
-                .i_wb(wb_bus), .i_wbp(wbp_bus), .i_wbd(div_wb), .i_wbf(fpu_wb), .i_wbc(c_bus),
+                .i_wb(wb_bus), .i_wbp(wbp_bus), .i_wbq(wbq_bus), .i_wbd(div_wb), .i_wbf(fpu_wb), .i_wbc(c_bus),
                 .o_eng0_req(eng_req), .o_eng1_req(eng1_req), .i_eng0_avail(lsu0_avail), .i_eng1_avail(lsu1_avail),
                 .i_eng0_take(eng_take), .i_eng1_take(eng1_take), .i_eng0_wb(lsu_wb), .i_eng1_wb(lsu1_wb),
                 .i_eng0_res(eng_res), .i_eng1_res(eng1_res),
@@ -2024,12 +2026,12 @@ module core
     begin : g_width_range
         $error("core: COMMIT_W and DISPATCH_W must be 1 to 3, ALU_PORTS 1 or 2");
     end
-    // W3r: qv_pkg's bus functions are written out for its seven buses
+    // W3r: qv_pkg's bus functions are written out for its eight buses (W3g: three ALU ports)
     if (MEM_ENGINES < 1 || MEM_ENGINES > 2 || (MEM_ENGINES > 1 && LSQ_DEPTH < 2)) begin : g_mem_range
         $error("core: MEM_ENGINES must be 1 or 2, and 2 needs the load/store queue (LSQ_DEPTH >= 2)");
     end
-    if (QV_NB != 7) begin : g_bus_layout
-        $error("core: qv_pkg has %0d buses, and qv_mkbus, qv_bus_hit and qv_bus_val are written out for 7", QV_NB);
+    if (QV_NB != 8) begin : g_bus_layout
+        $error("core: qv_pkg has %0d buses, and qv_mkbus, qv_bus_hit and qv_bus_val are written out for 8", QV_NB);
     end
     // O7: tags are sized by the package, so the ROB may be no larger than its depth (QV_ROB_MAX)
     initial if (ROB_DEPTH < 2 || ROB_DEPTH > qv_pkg::QV_ROB_DEPTH || (ROB_DEPTH & (ROB_DEPTH - 1)) != 0)
@@ -2273,7 +2275,7 @@ module core
         if (fpu_wb.valid) assert (rob_holds(fpu_wb.tag, rob_h, rob_t) && !rob0.complete_q[fpu_wb.tag[RIW-1:0]]);
         if (wbp_bus.valid) assert (rob_holds(wbp_bus.tag, rob_h, rob_t) && !rob0.complete_q[wbp_bus.tag[RIW-1:0]]
                                    && !(wb_bus.valid && wb_bus.tag == wbp_bus.tag));
-        assert (bus_unique(qv_mkbus(wb_bus, wbp_bus, lsu_wb, lsu1_wb, div_wb, fpu_wb, c_bus)));
+        assert (bus_unique(qv_mkbus(wb_bus, wbp_bus, wbq_bus, lsu_wb, lsu1_wb, div_wb, fpu_wb, c_bus)));
         // (O3) recovery at execute. In the kill cycle nothing carries a killed tag (no unit request, no offer to the
         // LSU, no writeback: a killed tag is about to be given to a new uop), nothing is dispatched, and the branch is
         // a live, complete, recovered mispredict whose resolved target fetch restarts at

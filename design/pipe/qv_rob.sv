@@ -92,6 +92,7 @@ module qv_rob #(
     // O4d: the second ALU port's (value only: it takes no branch)
     /* verilator lint_off UNUSEDSIGNAL */
     input  qv_pkg::wb_t                      i_wb5 = '0,
+    input  qv_pkg::wb_t                      i_wb6 = '0,      // (W3g) the third ALU port's
     // W3c: the second memory engine's (value only)
     input  qv_pkg::wb_t                      i_wbl1 = '0,
     /* verilator lint_on UNUSEDSIGNAL */
@@ -311,7 +312,7 @@ module qv_rob #(
     // (W3r) the writeback ports as qv_pkg's bus array, for value and completion (port 0, the ALU/BRU's, also carries
     // a mispredict and its resolved target; the FPU's its flags; the array's commit bus is not a writeback)
     qv_buses_t wbus;
-    assign wbus = qv_mkbus(i_wb, i_wb5, i_wb2, i_wbl1, i_wb3, i_wb4, '0);
+    assign wbus = qv_mkbus(i_wb, i_wb5, i_wb6, i_wb2, i_wbl1, i_wb3, i_wb4, '0);
     logic [QV_NB-1:0] wb_v;
     logic [IDX_W-1:0] wb_i [QV_NB];
     logic [63:0]      wb_x [QV_NB];

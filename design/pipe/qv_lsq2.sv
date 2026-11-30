@@ -56,6 +56,7 @@ module qv_lsq2 #(
     /* verilator lint_off UNUSEDSIGNAL */
     input  qv_pkg::wb_t                      i_wb = '0,
     input  qv_pkg::wb_t                      i_wbp = '0,
+    input  qv_pkg::wb_t                      i_wbq = '0,       // W3g: the third ALU port
     input  qv_pkg::wb_t                      i_wbd = '0,
     input  qv_pkg::wb_fp_t                   i_wbf = '0,
     input  qv_pkg::wb_t                      i_wbc = '0,
@@ -155,7 +156,7 @@ module qv_lsq2 #(
     // ---------------- (OPW) waiting operands ----------------
     localparam logic [QV_NB-1:0] BM = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
     qv_buses_t bus;
-    assign bus = qv_mkbus(i_wb, i_wbp, i_eng0_wb, i_eng1_wb, i_wbd, i_wbf, i_wbc);
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbq, i_eng0_wb, i_eng1_wb, i_wbd, i_wbf, i_wbc);
     rs_opnd_t opa_q [DEPTH];
     rs_opnd_t opb_q [DEPTH];
 

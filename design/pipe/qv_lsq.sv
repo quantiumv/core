@@ -80,6 +80,7 @@ module qv_lsq #(
     /* verilator lint_off UNUSEDSIGNAL */
     input  qv_pkg::wb_t                      i_wb = '0,        // ALU/BRU
     input  qv_pkg::wb_t                      i_wbp = '0,       // O4d: the second ALU port
+    input  qv_pkg::wb_t                      i_wbq = '0,       // W3g: the third
     input  qv_pkg::wb_t                      i_wbd = '0,       // divider
     input  qv_pkg::wb_fp_t                   i_wbf = '0,       // FPU
     input  qv_pkg::wb_t                      i_wbc = '0,       // commit: an integer rd written to regfile0
@@ -160,7 +161,7 @@ module qv_lsq #(
     // writeback (i_eng_wb) is the LSU bus
     localparam logic [QV_NB-1:0] BM = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
     qv_buses_t bus;
-    assign bus = qv_mkbus(i_wb, i_wbp, i_eng_wb, '0, i_wbd, i_wbf, i_wbc);
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbq, i_eng_wb, '0, i_wbd, i_wbf, i_wbc);
     rs_opnd_t opa_q [DEPTH];
     rs_opnd_t opb_q [DEPTH];
 

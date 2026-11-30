@@ -246,7 +246,8 @@ module qv_issue #(
 
     // O4d: the second ALU port: its request, and its writeback
     output qv_pkg::fu_req_t                  o_alu1_req,
-    input  qv_pkg::wb_t                      i_wbp = '0
+    input  qv_pkg::wb_t                      i_wbp = '0,
+    input  qv_pkg::wb_t                      i_wbq = '0       // (W3g) the third ALU port's writeback
 );
     import qv_pkg::*;
 
@@ -349,7 +350,7 @@ module qv_issue #(
     localparam logic [QV_NB-1:0] BM   = qv_byp_mask(BYPASS_EN, LSU_BYPASS);
     localparam logic [QV_NB-1:0] BM_F = BM & ~QV_BM_ALU;
     qv_buses_t bus;
-    assign bus = qv_mkbus(i_wb, i_wbp, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);
+    assign bus = qv_mkbus(i_wb, i_wbp, i_wbq, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);
     wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);
     wire [QV_NB-1:0] byp2 = qv_bus_hit(bus, p2_tag, BM);
     wire [QV_NB-1:0] byp3 = qv_bus_hit(bus, p3_tag, BM_F);
@@ -902,7 +903,7 @@ module qv_issue #(
                 .i_push3(o_issue3 && to_rs2), .i_push3_e(pe2), .o_room3(rs_room3),
                 .o_has_div(rs_has_div), .o_has_fds(rs_has_fds),
                 .o_used(rs_used),
-                .i_wb(i_wb), .i_wbp(i_wbp), .i_wbl(i_wbl), .i_wbd(i_wbd), .i_wbf(i_wbf), .i_wbc(i_wbc),
+                .i_wb(i_wb), .i_wbp(i_wbp), .i_wbq(i_wbq), .i_wbl(i_wbl), .i_wbd(i_wbd), .i_wbf(i_wbf), .i_wbc(i_wbc),
                 .i_wbl1(i_wbl1),
                 .i_div_free(i_div_free), .i_fpu_ds_free(i_fpu_ds_free),
                 .o_sel_ab(rs_sel_ab), .o_sel_div(rs_sel_div), .o_sel_fpu(rs_sel_fpu),
