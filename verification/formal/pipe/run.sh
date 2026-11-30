@@ -277,7 +277,7 @@ EOF
     multi_mutant rs2_p1_multiply         rs2.sby qv_rs 's/ \&\& !qv_is_mul(eop\[i\])//'
     multi_mutant rs2_p1_port0s_entry     rs2.sby qv_rs 's/ \&\& !(ab_f \&\& i == ab_i)//'
     multi_mutant rs2_p1_in_flush         rs2.sby qv_rs 's/o_sel_p1  = !i_flush \&\& p1_f;/o_sel_p1  = p1_f;/'
-    multi_mutant rs2_p1_stays            rs2.sby qv_rs 's/|| (o_sel_p1 \&\& i == p1_i);/;/'
+    multi_mutant rs2_p1_stays            rs2.sby qv_rs 's/|| (o_sel_p1 \&\& i == p1_i) || (o_sel_p2 \&\& i == p2_i);/|| (o_sel_p2 \&\& i == p2_i);/'
     multi_mutant rs2_push2_no_capture    rs2.sby qv_rs 's/y.a = qv_opnd_wake(y.a, bus);/y.a = y.a;/'
     multi_mutant rs2_push2_ahead         rs2.sby qv_rs 's/k   = j + (i_push ? 1 : 0);/k   = j;/'
     multi_mutant rs2_p1_bus_lost         rs2.sby qv_pkg 's/h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);/h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL \& ~QV_NB'"'"'(1 << (QV_BI_ALU + 1))));/'

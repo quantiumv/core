@@ -44,8 +44,8 @@
   },
   {
    "name": "slot 0 on port 1 also drives port 0",
-   "old": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1;",
-   "new": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu;",
+   "old": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1 && !s0_p2;",
+   "new": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p2;",
    "equivalent": true,
    "note": "slot 0 goes to port 1 only while the station holds port 0 (s0_p1 = s0_ab && rs_sel_ab), and the station's request then overrides o_alu_req: slot 0 never reaches port 0 there"
   },
@@ -106,8 +106,8 @@
   },
   {
    "name": "the station does not hear port 1",
-   "old": ".i_wb(i_wb), .i_wbp(i_wbp), .i_wbl(i_wbl),",
-   "new": ".i_wb(i_wb), .i_wbp('0), .i_wbl(i_wbl),"
+   "old": ".i_wb(i_wb), .i_wbp(i_wbp), .i_wbq(i_wbq), .i_wbl(i_wbl),",
+   "new": ".i_wb(i_wb), .i_wbp('0), .i_wbq(i_wbq), .i_wbl(i_wbl),"
   }
  ]
 }
