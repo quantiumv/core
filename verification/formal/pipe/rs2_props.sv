@@ -11,7 +11,10 @@
  * port 0 or port 1 takes it or an entry older than T; o_room2 follows the set.
  * (W3f) With RS3 (rs3.sby, DEPTH 3) a third push a cycle as well (issue's slot 2: never a divide or an FP divide/square
  * root either), behind whatever the first two push, with room for what is pushed; everything above holds with it, T may
- * be the third, and o_room3 follows the set.
+ * be the third, and o_room3 follows the set. (W3g) RS3 also builds three ALU ports: the third's bus (wbq) is one more
+ * producer and same-cycle source, and port 2 has port 1's obligations: an entry the station holds, plain ALU, no
+ * other port's tag, T's own fields and values; a plain ALU T that ports 0 and 1 pass over goes to port 2, or an
+ * older entry does.
  *
  * (rs_props.sv's own text follows.)
  * rs_props -- SymbiYosys properties for design/pipe/qv_rs.sv, the reservation station (DEPTH 2 here, the formal
@@ -49,6 +52,7 @@ module rs2_props (
     input logic                             push3,
     input qv_pkg::rs_entry_t                push3_e,
     input qv_pkg::wb_t                      wbp,
+    input qv_pkg::wb_t                      wbq,
     input qv_pkg::wb_t                      wb,
     input qv_pkg::wb_t                      wbl,
     input qv_pkg::wb_t                      wbd,
@@ -66,26 +70,29 @@ module rs2_props (
     import qv_pkg::*;
 `ifdef RS3
     localparam int DEPTH = 3;
+    localparam int NPORT = 3;
 `else
     localparam int DEPTH = 2;
+    localparam int NPORT = 2;
 `endif
     localparam int TW    = QV_ROB_TAG_W;
     localparam int NT    = 1 << TW;
 
-    logic     room, room2, room3, has_div, has_fds, sel_ab, sel_div, sel_fpu, sel_p1;
-    fu_req_t  alu_req, bru_req, div_req, alu1_req;
+    logic     room, room2, room3, has_div, has_fds, sel_ab, sel_div, sel_fpu, sel_p1, sel_p2;
+    fu_req_t  alu_req, bru_req, div_req, alu1_req, alu2_req;
     fpu_req_t fpu_req;
 
-    qv_rs #(.DEPTH(DEPTH), .BYPASS_EN(1'b1), .LSU_BYPASS(1'b1), .ALU_PORTS(2)) dut (
+    qv_rs #(.DEPTH(DEPTH), .BYPASS_EN(1'b1), .LSU_BYPASS(1'b1), .ALU_PORTS(NPORT)) dut (
         .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kv),
         .i_push(push), .i_push_e(push_e), .o_room(room), .o_has_div(has_div), .o_has_fds(has_fds),
         .i_push2(push2), .i_push2_e(push2_e), .o_room2(room2),
         .i_push3(push3), .i_push3_e(push3_e), .o_room3(room3),
-        .i_wb(wb), .i_wbp(wbp), .i_wbl(wbl), .i_wbd(wbd), .i_wbf(wbf), .i_wbc(wbc),
+        .i_wb(wb), .i_wbp(wbp), .i_wbq(wbq), .i_wbl(wbl), .i_wbd(wbd), .i_wbf(wbf), .i_wbc(wbc),
         .i_div_free(div_free), .i_fpu_ds_free(ds_free),
         .o_sel_ab(sel_ab), .o_sel_div(sel_div), .o_sel_fpu(sel_fpu),
         .o_alu_req(alu_req), .o_bru_req(bru_req), .o_div_req(div_req), .o_fpu_req(fpu_req),
-        .o_sel_p1(sel_p1), .o_alu1_req(alu1_req)
+        .o_sel_p1(sel_p1), .o_alu1_req(alu1_req),
+        .o_sel_p2(sel_p2), .o_alu2_req(alu2_req)
     );
 
     // ---- the ghost ----
@@ -101,7 +108,8 @@ module rs2_props (
     wire issue_ab  = alu_req.valid || bru_req.valid;
     wire [TW-1:0] ab_tag = alu_req.valid ? alu_req.tag : bru_req.tag;
     wire [NT-1:0] gone = (issue_ab ? (NT'(1) << ab_tag) : '0) | (div_req.valid ? (NT'(1) << div_req.tag) : '0)
-                       | (fpu_req.valid ? (NT'(1) << fpu_req.tag) : '0) | (alu1_req.valid ? (NT'(1) << alu1_req.tag) : '0);
+                       | (fpu_req.valid ? (NT'(1) << fpu_req.tag) : '0) | (alu1_req.valid ? (NT'(1) << alu1_req.tag) : '0)
+                       | (alu2_req.valid ? (NT'(1) << alu2_req.tag) : '0);
 
     // the operand's producer delivers now on a bus the station must take (late: only the commit bus)
     function automatic logic deliv(input rs_opnd_t o, input wb_t a, input wb_t l, input wb_t d, input wb_fp_t f,
@@ -109,13 +117,14 @@ module rs2_props (
         if (c.valid && c.tag == o.tag) return 1'b1;
         if (o.late) return 1'b0;
         return (a.valid && a.tag == o.tag) || (l.valid && l.tag == o.tag) || (d.valid && d.tag == o.tag)
-               || (f.valid && f.tag == o.tag) || (wbp.valid && wbp.tag == o.tag);
+               || (f.valid && f.tag == o.tag) || (wbp.valid && wbp.tag == o.tag) || (wbq.valid && wbq.tag == o.tag);
     endfunction
     function automatic logic [63:0] deliv_v(input rs_opnd_t o, input wb_t a, input wb_t l, input wb_t d,
                                             input wb_fp_t f, input wb_t c);
         if (c.valid && c.tag == o.tag) return c.value;
         if (a.valid && a.tag == o.tag) return a.value;
         if (wbp.valid && wbp.tag == o.tag) return wbp.value;
+        if (wbq.valid && wbq.tag == o.tag) return wbq.value;
         if (l.valid && l.tag == o.tag) return l.value;
         if (d.valid && d.tag == o.tag) return d.value;
         return f.value;
@@ -123,11 +132,12 @@ module rs2_props (
     // ... on a same-cycle source the station may take it from in this very cycle
     function automatic logic same(input rs_opnd_t o, input wb_t a, input wb_t l, input wb_fp_t f);
         return !o.late && ((a.valid && a.tag == o.tag) || (f.valid && f.tag == o.tag) || (l.valid && l.tag == o.tag)
-                           || (wbp.valid && wbp.tag == o.tag));
+                           || (wbp.valid && wbp.tag == o.tag) || (wbq.valid && wbq.tag == o.tag));
     endfunction
     function automatic logic [63:0] same_v(input rs_opnd_t o, input wb_t a, input wb_t l, input wb_fp_t f);
         if (a.valid && a.tag == o.tag) return a.value;
         if (wbp.valid && wbp.tag == o.tag) return wbp.value;
+        if (wbq.valid && wbq.tag == o.tag) return wbq.value;
         if (f.valid && f.tag == o.tag) return f.value;
         return l.value;
     endfunction
@@ -259,6 +269,17 @@ module rs2_props (
         if (wbp.valid && wbd.valid) assume (wbp.tag != wbd.tag);
         if (wbp.valid && wbf.valid) assume (wbp.tag != wbf.tag);
         if (wbp.valid && wbc.valid) assume (wbp.tag != wbc.tag);
+        // (W3g) and port 2's
+`ifdef RS3
+        if (wbq.valid && wb.valid)  assume (wbq.tag != wb.tag);
+        if (wbq.valid && wbp.valid) assume (wbq.tag != wbp.tag);
+        if (wbq.valid && wbl.valid) assume (wbq.tag != wbl.tag);
+        if (wbq.valid && wbd.valid) assume (wbq.tag != wbd.tag);
+        if (wbq.valid && wbf.valid) assume (wbq.tag != wbf.tag);
+        if (wbq.valid && wbc.valid) assume (wbq.tag != wbc.tag);
+`else
+        assume (!wbq.valid);
+`endif
         // one producer per tag: no two buses carry one tag in a cycle
         if (wb.valid && wbl.valid)  assume (wb.tag != wbl.tag);
         if (wb.valid && wbd.valid)  assume (wb.tag != wbd.tag);
@@ -283,10 +304,10 @@ module rs2_props (
             assert (sel_ab == issue_ab);
             assert (sel_div == div_req.valid);
             assert (sel_fpu == fpu_req.valid);
-            if (flush) assert (!sel_ab && !sel_div && !sel_fpu && !sel_p1);
+            if (flush) assert (!sel_ab && !sel_div && !sel_fpu && !sel_p1 && !sel_p2);
             // (O3) nothing killed is sent
             assert (!(issue_ab && kv[ab_tag]) && !(div_req.valid && kv[div_req.tag]) && !(fpu_req.valid && kv[fpu_req.tag])
-                    && !(alu1_req.valid && kv[alu1_req.tag]));
+                    && !(alu1_req.valid && kv[alu1_req.tag]) && !(alu2_req.valid && kv[alu2_req.tag]));
             // (O4d) port 1: an entry the station holds, no other port's tag, never a multiply
             assert (sel_p1 == alu1_req.valid);
             if (alu1_req.valid) begin
@@ -296,6 +317,18 @@ module rs2_props (
                 if (issue_ab)      assert (alu1_req.tag != ab_tag);
                 if (div_req.valid) assert (alu1_req.tag != div_req.tag);
                 if (fpu_req.valid) assert (alu1_req.tag != fpu_req.tag);
+            end
+            // (W3g) port 2 likewise, and not port 1's tag
+            assert (sel_p2 == alu2_req.valid);
+            if (alu2_req.valid) begin
+                assert (NPORT > 2);
+                assert (inset[alu2_req.tag]);
+                assert (!qv_is_mul(alu2_req.op));
+                assert (kind_of[alu2_req.tag] == 3'(QV_RS_ALU));
+                if (issue_ab)       assert (alu2_req.tag != ab_tag);
+                if (div_req.valid)  assert (alu2_req.tag != div_req.tag);
+                if (fpu_req.valid)  assert (alu2_req.tag != fpu_req.tag);
+                if (alu1_req.valid) assert (alu2_req.tag != alu1_req.tag);
             end
             assert (room2 == (n_in <= DEPTH - 2));
 `ifdef RS3
@@ -332,6 +365,12 @@ module rs2_props (
                 assert (alu1_req.op == tr_e.op && alu1_req.is_word == tr_e.is_word);
                 assert (alu1_req.a == vn[0] && alu1_req.b == vn[1]);
             end
+            if (alu2_req.valid && alu2_req.tag == T) begin
+                assert (tr_v && tr_e.kind == QV_RS_ALU && !qv_is_mul(tr_e.op));
+                assert (av[0] && av[1] && av[2]);
+                assert (alu2_req.op == tr_e.op && alu2_req.is_word == tr_e.is_word);
+                assert (alu2_req.a == vn[0] && alu2_req.b == vn[1]);
+            end
             if (div_req.valid && div_req.tag == T) begin
                 assert (tr_v && tr_e.kind == QV_RS_DIV);
                 assert (av[0] && av[1] && av[2]);
@@ -354,6 +393,10 @@ module rs2_props (
                 // (O4d) a plain ALU T that port 0 does not take: port 1 takes it or an older entry
                 if (tr_e.kind == QV_RS_ALU && !qv_is_mul(tr_e.op) && !(issue_ab && ab_tag == T))
                     assert (alu1_req.valid && (alu1_req.tag == T || older[alu1_req.tag]));
+                // (W3g) ... and one ports 0 and 1 both pass over: port 2 takes it or an older entry
+                if (NPORT > 2 && tr_e.kind == QV_RS_ALU && !qv_is_mul(tr_e.op) && !(issue_ab && ab_tag == T)
+                        && !(alu1_req.valid && alu1_req.tag == T))
+                    assert (alu2_req.valid && (alu2_req.tag == T || older[alu2_req.tag]));
                 if (tr_e.kind == QV_RS_DIV && !older_div && div_free)
                     assert (div_req.valid && div_req.tag == T);
                 if (tr_e.kind == QV_RS_FPU)
@@ -435,6 +478,8 @@ module rs2_props (
             cover (push && push2 && push3);                                       // three
             cover (push3 && push3_e.tag == T && push && push2 && !ra.rdy);        // T third, waiting
             cover (push3 && !push2 && push3_e.tag == T);                          // T third behind one push
+            cover (issue_ab && alu1_req.valid && alu2_req.valid);                 // (W3g) all three ALU ports
+            cover (alu2_req.valid && alu2_req.tag == T && older != '0);           // T on port 2 past an older one
 `endif
             cover (push2 && push2_e.tag == T && push && !qa.rdy && dl[0] == 1'b0); // T second, waiting
         end

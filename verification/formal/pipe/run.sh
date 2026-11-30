@@ -337,6 +337,12 @@ EOF
     multi_mutant kill3_fclaim3_tag       kill3.sby qv_issue 's/fprod_tag_q\[i_uop2.rd\]  <= i_alloc_tag2;/fprod_tag_q[i_uop2.rd]  <= i_alloc_tag;/'
     multi_mutant kill3_clear3_lost       kill3.sby qv_issue "s/ prod_busy_q\[i_commit3_rd\] <= 1'b0;/ prod_busy_q[i_commit3_rd] <= prod_busy_q[i_commit3_rd];/"
     multi_mutant kill3_pop3_head         kill3.sby qv_rob "s/ + PTR_W'(pop2) + PTR_W'(pop3);/ + PTR_W'(pop2);/"
+    # (W3g) the station's third ALU port (rs3.sby builds three ports)
+    multi_mutant rs3_p2_mul              rs3.sby qv_rs 's/kind\[i\] == QV_RS_ALU \&\& !qv_is_mul(eop\[i\]) \&\& !(ab_f \&\& i == ab_i)$/kind[i] == QV_RS_ALU \&\& !(ab_f \&\& i == ab_i)/'
+    multi_mutant rs3_p2_takes_p1         rs3.sby qv_rs 's/^                        \&\& !(p1_f \&\& i == p1_i)) begin/                        ) begin/'
+    multi_mutant rs3_p2_in_flush         rs3.sby qv_rs 's/o_sel_p2  = !i_flush \&\& p2_f;/o_sel_p2  = p2_f;/'
+    multi_mutant rs3_p2_stays            rs3.sby qv_rs 's/ || (o_sel_p2 \&\& i == p2_i);/;/'
+    multi_mutant rs3_p2_wrong_entry      rs3.sby qv_rs 's/^            if (i == p2_i) begin/            if (i == p1_i) begin/'
     # (O8a) the global history
     multi_mutant gh_restore_pred        gh.sby     qv_gshare "s/h_q <= i_restore_cond ? shift(i_restore_h, !i_restore_pred) : i_restore_h;/h_q <= i_restore_cond ? shift(i_restore_h, i_restore_pred) : i_restore_h;/"
     multi_mutant gh_restore_jump        gh.sby     qv_gshare "s/h_q <= i_restore_cond ? shift(i_restore_h, !i_restore_pred) : i_restore_h;/h_q <= shift(i_restore_h, !i_restore_pred);/"
