@@ -256,6 +256,9 @@ pipe_rs_tb_d2_a2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=
 pipe_rs_tb_d4_p3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=11
 pipe_rs_tb_d8_p3_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=12
 pipe_rs_tb_d2_p3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.SEED=13
+pipe_rs_tb_d4_a3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=3 -Pqv_rs_tb.SEED=31
+pipe_rs_tb_d8_a3_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=3 -Pqv_rs_tb.SEED=32
+pipe_rs_tb_d3_a3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=3 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=3 -Pqv_rs_tb.SEED=33
 pipe_backend_tb_b1s0r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b0s0r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b1s0r8_csr|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.CSR_LATE=1
@@ -288,6 +291,10 @@ pipe_dispatch2_tb_a2_d3_c3_b0r4rs2|design/pipe/qv_dispatch2_tb.sv||design|pipe|p
 pipe_dispatch2_tb_d3_c2_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=18
 pipe_dispatch2_tb_d3_rs0|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.RS_DEPTH=0 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=19
 pipe_dispatch2_tb_d3_r2rs1|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ROB_DEPTH=2 -Pqv_dispatch2_tb.RS_DEPTH=1 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=20
+pipe_dispatch2_tb_a3_d3_c3_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=35
+pipe_dispatch2_tb_a3_d3_c3_rs8|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=36
+pipe_dispatch2_tb_a3_d3_c3_b0r4rs2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.ROB_DEPTH=4 -Pqv_dispatch2_tb.RS_DEPTH=2 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=37
+pipe_dispatch2_tb_a3_d2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=38
 
 # (O7) the window at a larger package (QV_ROB_MAX: 6- and 7-bit tags): the ROB and its rebuild at 32 and 64 entries
 # (DEEP: kills of a full ROB, with many survivors, of many entries must occur), a ROB smaller than the package, the

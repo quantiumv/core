@@ -28,6 +28,8 @@
  * the stream (the golden model has MUL), and a multiply that reached port 1 would compute 0 there. A fourth probe
  * instance (ALU_PORTS 2) checks the port rules: branches and multiplies only on port 0, port 1 for a ready plain
  * ALU uop that got no port 0, a dependent slot 1 still into the station.
+ * ALU_PORTS 3 (W3g): a third ALU (no multiplier) likewise; the rules check that it never gets a multiply or a branch
+ * and never a uop another port takes, and the runs count the ops it executed.
  *
  * MEM2 (W3c): a fifth probe instance (two memory engines) checks the memory pairs: two memory ops pair with room for
  * two in the queue (slot 0's on the first port, slot 1's on the second, with its own operands), split with room for
@@ -72,6 +74,7 @@ module qv_dispatch2_tb #(
     rob_ctrl_t               alloc3_ctrl;
     logic [QV_ROB_TAG_W-1:0] alloc_tag2, l6_tag, l7_tag;
     int                      n_triples = 0;
+    int                      n_p2 = 0;          // (W3g) ops port 2 took
     logic [4:0]              rs1_sel, rs2_sel, rs1b_sel, rs2b_sel;
     logic [63:0]             rs1_data, rs2_data, rs1b_data, rs2b_data;
     logic                    alloc_valid, alloc_rd_wen, alloc_ready, rob_empty;
@@ -83,8 +86,8 @@ module qv_dispatch2_tb #(
     logic [QV_ROB_TAG_W-1:0] alloc_tag, alloc_tag1, l1_tag, l2_tag, l4_tag, l5_tag, head_tag, head1_tag, c_tag, c2_tag;
     logic                    l1_complete, l2_complete, l4_complete, l5_complete;
     logic [63:0]             l1_value, l2_value, l4_value, l5_value;
-    wb_t                     wb, wbp;
-    fu_req_t                 fu_req, fu1_req;
+    wb_t                     wb, wbp, wbq;
+    fu_req_t                 fu_req, fu1_req, fu2_req;
     logic                    head_valid, head1_valid, commit_pop, commit_pop2;
     rob_entry_t              head_entry, head1_entry;
     // W3e (COMMIT_W 3): the third retirement
@@ -151,7 +154,7 @@ module qv_dispatch2_tb #(
         .o_alloc3_rd_wen(alloc3_rd_wen), .o_alloc3_next_pc(alloc3_next_pc), .o_alloc3_ctrl(alloc3_ctrl),
         .i_alloc_tag2(alloc_tag2), .i_alloc_ready3(alloc_ready3),
         .o_src0_a(), .o_src0_b(), .o_src1_a(), .o_src1_b(),
-        .o_alu1_req(fu1_req), .i_wbp(wbp)
+        .o_alu1_req(fu1_req), .i_wbp(wbp), .o_alu2_req(fu2_req), .i_wbq(wbq)
     );
 
     qv_rob #(.ROB_DEPTH(ROB_DEPTH)) rob0 (
@@ -169,7 +172,7 @@ module qv_dispatch2_tb #(
         .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
         .i_lookup6_tag(l6_tag), .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
         .i_lookup7_tag(l7_tag), .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
-        .i_wb(wb), .i_wb2('0), .i_wb3('0), .i_wb5(wbp),
+        .i_wb(wb), .i_wb2('0), .i_wb3('0), .i_wb5(wbp), .i_wb6(wbq),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
         .i_lookup4_tag(l4_tag), .o_lookup4_complete(l4_complete), .o_lookup4_value(l4_value),
@@ -188,6 +191,11 @@ module qv_dispatch2_tb #(
             qv_exu_alu #(.HAS_MUL(1'b0)) exu1 (.clk(clk), .rst(rst), .i_flush(1'b0), .i_req(fu1_req), .o_wb(wbp));
         end else begin : g_noalu1
             assign wbp = '0;
+        end
+        if (ALU_PORTS > 2) begin : g_alu2
+            qv_exu_alu #(.HAS_MUL(1'b0)) exu2 (.clk(clk), .rst(rst), .i_flush(1'b0), .i_req(fu2_req), .o_wb(wbq));
+        end else begin : g_noalu2
+            assign wbq = '0;
         end
     endgenerate
 
@@ -411,6 +419,13 @@ module qv_dispatch2_tb #(
                 rule_errs++;
                 $display("RULE: port 1 got a request it may not take (cyc %0d)", cyc);
             end
+            if (fu2_req.valid && (ALU_PORTS < 3 || qv_is_mul(fu2_req.op) || (fu_req.valid && fu_req.tag == fu2_req.tag)
+                                  || (fu1_req.valid && fu1_req.tag == fu2_req.tag)))
+            begin
+                rule_errs++;
+                $display("RULE: port 2 got a request it may not take (cyc %0d)", cyc);
+            end
+            if (fu2_req.valid) n_p2 <= n_p2 + 1;
         end
     end
 
@@ -431,6 +446,11 @@ module qv_dispatch2_tb #(
                          : (uop_valid && issue && issue2 && fu1_req.tag == alloc_tag1) ? k + 1
                          : (uop_valid && issue && issue2 && issue3 && fu1_req.tag == alloc_tag2) ? k + 2
                          : idx_of_tag[fu1_req.tag]] <= cyc;
+            if (fu2_req.valid)                                  // (W3g) port 2
+                exec_cyc[(uop_valid && issue && fu2_req.tag == alloc_tag) ? k
+                         : (uop_valid && issue && issue2 && fu2_req.tag == alloc_tag1) ? k + 1
+                         : (uop_valid && issue && issue2 && issue3 && fu2_req.tag == alloc_tag2) ? k + 2
+                         : idx_of_tag[fu2_req.tag]] <= cyc;
         end
     end
 
@@ -526,6 +546,7 @@ module qv_dispatch2_tb #(
         rule_errs = 0;
         n_pairs   = 0;
         n_cpairs  = 0;
+        n_p2      = 0;
         rst       = 1'b0;
         run_en    = 1'b1;
         c = 0;
@@ -548,6 +569,12 @@ module qv_dispatch2_tb #(
             check({tag, ": one-wide commit never retires two"}, 64'(n_cpairs), 64'd0);
         if (COMMIT_W < 3)
             check({tag, ": commit never retires three below COMMIT_W 3"}, 64'(n_ctriples), 64'd0);
+        if (ALU_PORTS < 3)
+            check({tag, ": no third ALU port below ALU_PORTS 3"}, 64'(n_p2), 64'd0);
+        else begin
+            $display("qv_dispatch2_tb %s: %0d ops on the third ALU port", tag, n_p2);
+            if (tag == "R1") check({tag, ": the third ALU port took ops"}, 64'(n_p2 > 20), 64'd1);
+        end
         run_en = 1'b0;
     endtask
 
