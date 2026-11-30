@@ -99,7 +99,8 @@
         .plain1(CORE.commit0.plain1), .alloc2_valid(CORE.alloc2_valid), .alloc_tag1(CORE.alloc_tag1), \
         .iq_pop2(CORE.iq_pop2), .wb5_valid(CORE.wbp_bus.valid), .wb5_tag(CORE.wbp_bus.tag), \
         .req_alu(CORE.alu_req.valid), .req_alu_tag(CORE.alu_req.tag), .req_alu1(CORE.alu1_req.valid), \
-        .req_alu1_tag(CORE.alu1_req.tag), .req_bru(CORE.bru_req.valid), .req_bru_tag(CORE.bru_req.tag), \
+        .req_alu1_tag(CORE.alu1_req.tag), .req_alu2(CORE.alu2_req.valid), .req_alu2_tag(CORE.alu2_req.tag), \
+        .wb6_valid(CORE.wbq_bus.valid), .wb6_tag(CORE.wbq_bus.tag), .req_bru(CORE.bru_req.valid), .req_bru_tag(CORE.bru_req.tag), \
         .req_div(CORE.div_req.valid), .req_div_tag(CORE.div_req.tag), .req_fpu(CORE.fpu_req.valid), \
         .req_fpu_tag(CORE.fpu_req.tag), .fb_push(CORE.fetch0.fb_push), .fb_pop(CORE.fetch0.fb_pop), \
         .fb_pop2(CORE.fetch0.fb_pop2), .fb_push2(CORE.fetch0.fb_push2), \

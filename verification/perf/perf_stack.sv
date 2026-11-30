@@ -171,6 +171,10 @@ module perf_stack #(
     input logic [TAG_W-1:0] req_alu_tag = '0,
     input logic             req_alu1 = 1'b0,
     input logic [TAG_W-1:0] req_alu1_tag = '0,
+    input logic             req_alu2 = 1'b0,          // (W3g) the third ALU port's request and writeback
+    input logic [TAG_W-1:0] req_alu2_tag = '0,
+    input logic             wb6_valid = 1'b0,
+    input logic [TAG_W-1:0] wb6_tag = '0,
     input logic             req_bru = 1'b0,
     input logic [TAG_W-1:0] req_bru_tag = '0,
     input logic             req_div = 1'b0,
@@ -277,6 +281,7 @@ module perf_stack #(
     longint unsigned c_sb_beats, c_sb_b2b;      // (W3a) side counters, in no class
     longint unsigned c_fb_resp, c_fb_pairs;     // (W3b) fetch answers into the buffer, and those that filled two entries
     longint unsigned c_mem_pairs, c_e1_ops, c_e_both;   // (W3c) memory pairs, ops engine 1 took, both engines busy
+    longint unsigned c_p2_ops;                                      // (W3g) ops the third ALU port took
     longint unsigned c_disp3, c_push3, c_held3_rob, c_held3_rule;   // (W3f) groups of three dispatched and pushed; a
                                                                    // third held by the ROB's room or by a group rule
     longint unsigned xr_cycle [0:(1<<TAG_W)-1];
@@ -393,6 +398,7 @@ module perf_stack #(
         if (e1_in_bus && dc_refill) t_dcm[e1_go_tag] = 1;
         if (req_alu)  t_iss[req_alu_tag]  = cycle_q;
         if (req_alu1) t_iss[req_alu1_tag] = cycle_q;
+        if (req_alu2) t_iss[req_alu2_tag] = cycle_q;
         if (req_bru)  t_iss[req_bru_tag]  = cycle_q;
         if (req_div)  t_iss[req_div_tag]  = cycle_q;
         if (req_fpu)  t_iss[req_fpu_tag]  = cycle_q;
@@ -402,6 +408,7 @@ module perf_stack #(
         if (wb3_valid && cycle_q > t_disp[wb3_tag]) t_cmpl[wb3_tag] = cycle_q;
         if (wb4_valid && cycle_q > t_disp[wb4_tag]) t_cmpl[wb4_tag] = cycle_q;
         if (wb5_valid && cycle_q > t_disp[wb5_tag]) t_cmpl[wb5_tag] = cycle_q;
+        if (wb6_valid && cycle_q > t_disp[wb6_tag]) t_cmpl[wb6_tag] = cycle_q;
         // the instruction queue: decode pops its head (and at two-wide the entry behind it); pushes go to the tail,
         // each remembering when the fetch buffer got the dword it came from. Both are emptied by whatever flushes the
         // frontend: a recovery at execute too (left out, the entries a recovery dropped stayed in the mirror and every
@@ -469,6 +476,7 @@ module perf_stack #(
             c_fb_resp <= 0; c_fb_pairs <= 0;
             c_mem_pairs <= 0; c_e1_ops <= 0; c_e_both <= 0;
             c_disp3 <= 0; c_push3 <= 0; c_held3_rob <= 0; c_held3_rule <= 0;
+            c_p2_ops <= 0;
             dc_refill_q <= 1'b0; ic_refill_q <= 1'b0;
             shadow_q <= SRC_NONE;
             shadow_kind_q <= 0;
@@ -598,6 +606,7 @@ module perf_stack #(
                 if (e1_acc)   c_e1_ops    <= c_e1_ops + 1;
                 if (e_both)   c_e_both    <= c_e_both + 1;
                 if (alloc3_valid) c_disp3      <= c_disp3 + 1;
+                if (req_alu2)     c_p2_ops     <= c_p2_ops + 1;
                 if (iq_push2)     c_push3      <= c_push3 + 1;
                 if (held3_rob)    c_held3_rob  <= c_held3_rob + 1;
                 if (held3_rule)   c_held3_rule <= c_held3_rule + 1;
@@ -723,9 +732,9 @@ module perf_stack #(
                  c_s2_rule_head, c_s2_rule_pair, c_dc_miss, c_dc_cyc, c_ic_miss, c_ic_cyc,
                  c_xr_n, c_xr_killed, c_xr_head, c_xr_save, c_mp_commit, c_ear_mp_x,
                  c_rob_occ, c_rob_max, c_rs_occ, c_rs_max, c_rob_one, c_is_lsq);
-        $display("PERF_W3: sb_beats=%0d sb_b2b=%0d fb_resp=%0d fb_pairs=%0d mem_pairs=%0d e1_ops=%0d e_both=%0d disp3=%0d push3=%0d held3_rob=%0d held3_rule=%0d",
+        $display("PERF_W3: sb_beats=%0d sb_b2b=%0d fb_resp=%0d fb_pairs=%0d mem_pairs=%0d e1_ops=%0d e_both=%0d disp3=%0d push3=%0d held3_rob=%0d held3_rule=%0d p2_ops=%0d",
                  c_sb_beats, c_sb_b2b, c_fb_resp, c_fb_pairs, c_mem_pairs, c_e1_ops, c_e_both,
-                 c_disp3, c_push3, c_held3_rob, c_held3_rule);
+                 c_disp3, c_push3, c_held3_rob, c_held3_rule, c_p2_ops);
         if (c_s1_retire + c_s1_idle + c_s1_none + c_s1_wait_lsu + c_s1_wait_div + c_s1_wait_fpu + c_s1_wait_alu
                 + c_s1_rule_head + c_s1_rule_pair != c_window)
             $display("PERF_STACK_WARN: the second slot's classes do not add up to the window");
