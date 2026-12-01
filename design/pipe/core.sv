@@ -94,8 +94,8 @@
 `ifndef QV_PIPE_FETCH_STREAM
 `define QV_PIPE_FETCH_STREAM 1'b1
 `endif
-// (O8b) The aligner works on a window of two fetch-buffer entries (qv_align2): any two instructions a cycle, a
-// crossing one with no cycle of its own. 0: one entry at a time (qv_align).
+// (O8b) The aligner works on a window of two fetch-buffer entries (qv_align2): any two instructions a cycle (three
+// with QV_PIPE_DISPATCH_W 3, W3f), a crossing one with no cycle of its own. 0: one entry at a time (qv_align).
 `ifndef QV_PIPE_ALIGN_WIN
 `define QV_PIPE_ALIGN_WIN 1'b1
 `endif
@@ -228,36 +228,38 @@
 `define QV_PIPE_LSQ_WAIT 1
 `endif
 
-// O4 (two-wide), one knob per step: QV_PIPE_COMMIT_W instructions retired a cycle (the RVFI ports carry that many
-// channels, oldest in channel 0; qv_commit's pair rule), QV_PIPE_DISPATCH_W dispatched a cycle (qv_issue's pair rules),
-// QV_PIPE_ALU_PORTS ALU issue ports (the second without a multiplier or branches). 2 by default since O4e; all three at
-// 1, with QV_PIPE_SB_YIELD_READY at 1, are the core before O4, cycle for cycle. The testbenches that size RVFI by
-// QV_PIPE_COMMIT_W default to the same.
+// O4 (two-wide) and W3 (three-wide), one knob per step: QV_PIPE_COMMIT_W instructions retired a cycle (the RVFI
+// ports carry that many channels, oldest in channel 0; qv_commit's group rules), QV_PIPE_DISPATCH_W dispatched a cycle
+// (qv_issue's group rules), QV_PIPE_ALU_PORTS ALU issue ports (the second and third without a multiplier or branches).
+// 3 by default since W3h (2 from O4e). All three at 2, with QV_PIPE_SB_PIPE 0, QV_PIPE_MEM_ENGINES 1 and the SoC's
+// QV_PIPE_FETCH16 0, are the two-wide core before W3h, cycle for cycle; all three at 1, with QV_PIPE_SB_YIELD_READY at
+// 1 as well, the core before O4. The testbenches that size RVFI by QV_PIPE_COMMIT_W default to the same.
 `ifndef QV_PIPE_COMMIT_W
-`define QV_PIPE_COMMIT_W 2
+`define QV_PIPE_COMMIT_W 3
 `endif
 `ifndef QV_PIPE_DISPATCH_W
-`define QV_PIPE_DISPATCH_W 2
+`define QV_PIPE_DISPATCH_W 3
 `endif
 `ifndef QV_PIPE_ALU_PORTS
-`define QV_PIPE_ALU_PORTS 2
+`define QV_PIPE_ALU_PORTS 3
 `endif
 // O4f: QV_PIPE_SB_YIELD_READY 1 is P9d's drain rule, the store buffer yields to any LSU access that is ready to start;
 // 0 (the default since O4f) yields only to a load near the ROB head (qv_sb.sv).
 // W3a: QV_PIPE_SB_PIPE 1 drains the store buffer a beat a cycle: the next beat goes out in the current one's response
 // cycle (qv_sb.sv), which the bus to memory must take (soc.sv's arbiter: wb_arbiter2's PIPE_M0). 0: a beat every two
-// cycles, cyc low in every response cycle. A harness sets the core's SB_PIPE parameter directly where its bus differs.
+// cycles, cyc low in every response cycle. 1 by default since W3h. A harness sets the core's SB_PIPE parameter
+// directly where its bus differs.
 `ifndef QV_PIPE_SB_PIPE
-`define QV_PIPE_SB_PIPE 0
+`define QV_PIPE_SB_PIPE 1
 `endif
 `ifndef QV_PIPE_SB_YIELD_READY
 `define QV_PIPE_SB_YIELD_READY 0
 `endif
 // W3c: QV_PIPE_MEM_ENGINES 2 adds a second memory engine (a second qv_lsu) behind the load/store queue, which is then
-// qv_lsq2 (it needs the queue: LSQ_DEPTH >= 2); a dispatch pair may then hold two memory ops. 1 (the default until
-// W3h) is the one-engine core with qv_lsq.
+// qv_lsq2 (it needs the queue: LSQ_DEPTH >= 2); a dispatch group may then hold two memory ops. 2 by default since
+// W3h; 1 is the one-engine core with qv_lsq.
 `ifndef QV_PIPE_MEM_ENGINES
-`define QV_PIPE_MEM_ENGINES 1
+`define QV_PIPE_MEM_ENGINES 2
 `endif
 `ifndef QV_PIPE_PMA_RAM_SIZE
 `define QV_PIPE_PMA_RAM_SIZE 64'h0

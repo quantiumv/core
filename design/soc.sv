@@ -232,10 +232,10 @@ module soc (
 `else
 `define QV_SOC_CORE_PARAMS #(.PMA_RAM_SIZE(64'h0400_0000), .FETCH16(SOC_FETCH16))
 `endif
-    // (W3b) the pipelined core fetches 16-byte blocks (QV_PIPE_FETCH16, default 0): the I$ answers both dwords of a
-    // block (cache_complex's FETCH_PAIR) and the core takes the upper one on wb_fetch_dat_hi_i
+    // (W3b) the pipelined core fetches 16-byte blocks (QV_PIPE_FETCH16, default 1 since W3h): the I$ answers both
+    // dwords of a block (cache_complex's FETCH_PAIR) and the core takes the upper one on wb_fetch_dat_hi_i
 `ifndef QV_PIPE_FETCH16
-`define QV_PIPE_FETCH16 0
+`define QV_PIPE_FETCH16 1
 `endif
 `ifdef QV_REF_AS_CORE
     localparam bit SOC_FETCH16 = 1'b0;
@@ -260,7 +260,7 @@ module soc (
     // design/pipe/core.sv): its next beat is on the bus in the previous one's response cycle, which arb0 then forwards
     // for the core (PIPE_M0) while still dropping the Debug Module's held request
 `ifndef QV_PIPE_SB_PIPE
-`define QV_PIPE_SB_PIPE 0
+`define QV_PIPE_SB_PIPE 1
 `endif
 `ifdef QV_REF_AS_CORE
     localparam bit SOC_SB_PIPE = 1'b0;
