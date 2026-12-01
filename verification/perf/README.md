@@ -1432,6 +1432,62 @@ Knob on, over W3a, W3b, W3c and three commits (SoC unless named; the model is W3
 - riscv-formal `pipe-w3f` (new: `pipe-w3` at three dispatches): `causal_ch2` (1:45:35 CPU), `pc_bwd_ch2` (1:52:43) and
   `cover` (1:52:18) PASS.
 
+### W3g: the third ALU port (measured)
+
+With `QV_PIPE_ALU_PORTS=3` a third ALU takes a plain ALU uop (no branch, no multiply), as the second does. The knob
+takes 1 to 3 and stays 2 until the flip (W3h).
+
+- **The bus array** grows to eight (`QV_NB_ALU` 3): the third port's writeback is a producer bus and a same-cycle
+  source for issue, the station, both queues and the ROB, tied off below three ports.
+- **The station** picks a third entry: the oldest ready plain ALU entry neither port 0 nor port 1 takes.
+- **Issue** gives port 2 to any slot the first two ports and the station leave (slot 0 when the station holds ports
+  0 and 1, slot 1 and slot 2 after the older slots' ports). The unit is a `qv_exu_alu` without a multiplier.
+- With `ALU_PORTS` 1 or 2 nothing moves: all eight CSVs (M and S) are byte-identical to the committed ones. The W3
+  CSVs gain `p2_ops` (ops port 2 took), 0 at the defaults.
+
+Knob on, over W3a to W3f (SoC unless named; the model is W3.0's W3g step):
+
+| kernel | M SoC | S SoC | model, M / S | M flat SRAM | S flat SRAM | M `p2_ops` |
+|---|---|---|---|---|---|---|
+| memcpy | 375 -> 377 (+0.5 %) | 377 -> 376 (-0.3 %) | -0.2 / -0.2 | +0.8 % | +0.0 % | 6 |
+| crc32 | -0.1 % | -0.1 % | -0.1 / -0.1 | -0.1 % | -0.1 % | 1140 |
+| qsort | 4419 -> 4303 (-2.6 %) | 4596 -> 4539 (-1.2 %) | -1.9 / -1.4 | -1.2 % | -1.5 % | 509 |
+| matmul | -0.0 % | +0.0 % | -0.4 / -0.3 | +0.0 % | -0.9 % | 106 |
+| sieve | -0.4 % | -0.3 % | -0.1 / -0.3 | -0.1 % | -0.2 % | 41 |
+| listchase | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.1 % | +0.0 % | 2 |
+| mixedint | -0.1 % | -0.1 % | +0.0 / +0.0 | +0.0 % | 4483 -> 4601 (+2.6 %) | 239 |
+| trap | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 600 |
+| fmatmul | -0.3 % | -0.1 % | +0.0 / -0.0 | -0.2 % | -0.2 % | 84 |
+| fpmix | +0.0 % | +0.0 % | +0.0 / +0.0 | +0.0 % | +0.0 % | 1 |
+| geomean | -0.30 % | -0.20 % | -0.3 / -0.2 | -0.07 % | -0.03 % | |
+
+- **D8 holds**: W3.0 said -0.3 / -0.2, the build gives -0.30 / -0.20, and qsort (the kernel the model named) gains
+  -2.6 / -1.2.
+- **memcpy M loses 2 cycles (+0.5 %), over the 0.3 % tolerance**, as at W3e: its head waits on memory 2 cycles longer
+  (`blk_lsu` 89 -> 91), with one back-to-back drain beat and one second-engine op fewer, from a shifted schedule
+  (port 2 took 6 of its ops). The knob stays off until W3h, where the whole flip is weighed against the old defaults.
+- On the flat SRAM, S mixedint loses 118 cycles (+2.6 %): fetch and data share one bus there, and the schedule that
+  starts ops earlier makes them meet more. The SoC does not see it (-0.1 %).
+- **Three ALU ports without the rest** (over the defaults): -0.01 % M / -0.07 % S on the SoC: the third port needs
+  the third dispatch to have anything to take.
+- **W3a to W3g together** over the defaults: -16.57 % M / -9.70 % S on the SoC (W3.0 cumulative: -17.3 / -13.9; the S
+  gap is listchase, as at W3f).
+
+**The gate** (on `92d5e1c`; the proofs and the later tests on `7b5a6fa`):
+- Regress: 288 / 288 at W3g; 287 / 288 at the defaults (`tb_core_sv39_random_tb` timed out under the gate's load, as
+  at W3f, and passes on its own).
+- Lint clean at every port count, with every rung on at three.
+- RVFI diff: 150 / 150 at W3g (50 seeds in each of the three configurations), 50 / 50 at three ports alone.
+- Lockstep, all passing: W3g with the main profile and `--triple` 200 programs in each of the four configurations;
+  every W3 knob in `soc` 100 each at delays 0 and 8.
+- Unit tests: `qv_rs_tb` at three ports (a seventh producer bus, the third pick in its model, a flush with a port-2
+  candidate), `qv_dispatch2_tb` at three ports (port 2's rules, the random run must use it, and T6: three ops on
+  three ports in one cycle, then a group of three taking port 2's result in the next cycle).
+- Mutants: `w3g_unit_rs` 10 / 10, `w3g_unit_issue` 10 / 10 with one equivalent (slot 0 on port 2 also driving port 0:
+  the station's port-0 request overwrites it, as for port 1); eight patterns re-anchored, all still killed.
+- Module proof: `rs3` builds the station at three ports (port 2's obligations as port 1's, and oldest-first across
+  the three): prove, bmc and cover PASS; five new mutants caught.
+
 ## CPI stack
 
 `perf_stack.sv` (instantiated by `perf_tb.sv`, not part of the reference build) splits every cycle of a
