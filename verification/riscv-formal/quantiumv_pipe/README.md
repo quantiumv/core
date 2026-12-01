@@ -642,3 +642,43 @@ A longer cap answered one: O8's `pipe-rs0` `.sby` files run again as they are (b
 2026-11-24) prove `reg` in 9:32:33 (11:47 on the clock); its `liveness` and `hang`, run beside it, reached the 24 h
 cap in the same step-40 query, without an answer. The others stay unproven; what is left is longer runs on a quiet
 machine.
+
+### After W3 (three-wide)
+
+The W3 track's slices each turned their knob on by hand in the models below (`QV_FORMAL_DEFS`, or a model of their own);
+W3h (`cd74a1c`) made them the defaults. Every model now spells out the widths it is built at on its `read_slang` line,
+so a later change of the core's defaults cannot change a model silently:
+
+| model | `COMMIT_W` | `DISPATCH_W` | `ALU_PORTS` | `SB_PIPE` | `MEM_ENGINES` | since |
+|---|---|---|---|---|---|---|
+| `pipe` and the models derived from it (`-amo`, `-rs0`, `-full`, `-sv39`, `-sb`, `-dc`, `-fpu`) | 1 | 3 | 3 | 1 | 2 | W3h (2, 2, 0, 1 from O4e to W3g) |
+| `pipe-w2` | 2 | 2 | 2 | 0 | 1 | O4 (the last two pinned at W3h) |
+| `pipe-w3` | 3 | 2 | 2 | 0 | 1 | W3e |
+| `pipe-w3f` | 3 | 3 | 2 | 0 | 1 | W3f |
+| `pipe-w3h` | 3 | 3 | 3 | 1 | 2 | W3h: the core as it ships |
+
+The wrapper never sets `FETCH16`: every model fetches 8 bytes a request (16-byte fetch is the SoC's, `soc.sv`). `pipe-w2`
+and `pipe-w3`/`w3f` keep the memory side they were proven on, so their results below stand; the results recorded for
+`pipe` and the derived models before W3h are at the two-wide widths.
+
+What the slices ran (each on its own tree, bitwuzla, 4 h cap a check unless named; details in `../../perf/README.md`):
+- W3a: `sb_props` with two beats in flight (prove, bmc, cover) and its mutants.
+- W3b: `fetch.sby` at 16 bytes, `align2_props`.
+- W3c: `pipe-dc` at two engines: `causal`, `cover`, `pc_fwd`, `pc_bwd` PASS; `unique` reached its last step (20) at the
+  8 h cap; `lsq2_props` (bmc 12 and cover), `dc_props` with both lookups.
+- W3e: `pipe-w3` (new, `nret 3`, a RAM window, the triggers at 14): `causal_ch2`, `pc_bwd_ch2`, `cover` PASS;
+  `pc_fwd_ch2`, `reg_ch2`, `insn_add/beq/lw/sw_ch2` reached their last step (15) and `unique_ch2` its last (24), at the
+  cap; `commit_props` (the commit group).
+- W3f: `pipe-w3f`: `causal_ch2`, `pc_bwd_ch2`, `cover` PASS; `align3`, `rs3`, `kill3` (prove, bmc, cover).
+- W3g: `rs3` at three ports (prove, bmc, cover).
+
+The exit gate's subset at the shipping widths (W3h, the tree of `23ddc3d`, 4 h cap, three at a time beside the
+lockstep gate):
+- `cover` (one instruction on channel 2) PASS.
+- `causal_ch2`, `pc_bwd_ch2` and `pc_fwd_ch2` passed every step through 14 and are in their last (15); `unique_ch2`
+  passed through 23 and is in its last (24). The first run (4 h cap at a load of about 25) stopped there too; the
+  second (10 h cap, at a load of 7 to 10) was still in those queries at the results commit. None failed. These are
+  the steps `pipe-w3` stopped at under its cap (W3e), and at W3f `causal_ch2` and `pc_bwd_ch2` passed in under 2
+  CPU-hours: the shipping model (a third ALU port, two engines and the drain beat on top) is the larger one.
+
+The module proofs do not read the core's defaults: they are unchanged by W3h and were not run again.

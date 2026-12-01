@@ -733,6 +733,64 @@ The gate, on a snapshot of `ab054ef` (the cache_complex fix `d19ad6d` came after
     (retirement fields 1-8 and 13, event-log fields 9-12); the `ref_core` kill matrix 18/18; `check_patterns.py`
     1,439/1,439.
 
+### The three-wide core: the flip and the exit gate (W3h, branch `o4`)
+
+The W3 track (plan: rungs first at two-wide, then the width) built its knobs off by default, each slice gated with its
+knob on, and W3h (`cd74a1c`) made them the defaults:
+- `QV_PIPE_COMMIT_W`, `QV_PIPE_DISPATCH_W`, `QV_PIPE_ALU_PORTS` 3 (W3e, W3f, W3g);
+- `QV_PIPE_SB_PIPE` 1 (W3a: the store buffer drains a beat a cycle);
+- `QV_PIPE_MEM_ENGINES` 2 (W3c: a second memory engine behind the queue, `qv_lsq2`);
+- `soc.sv`'s `QV_PIPE_FETCH16` 1 (W3b: 16-byte fetch blocks from the I$; a core parameter the harness sets, so every
+  other harness keeps 8-byte fetch).
+
+With all six at their two-wide values (`COMMIT_W=2 DISPATCH_W=2 ALU_PORTS=2 SB_PIPE=0 FETCH16=0 MEM_ENGINES=1`) the
+core is the two-wide one cycle for cycle: the eight perf CSVs are byte-identical to the committed ones. The rows that
+place events at exact retirements keep `QV_PIPE_COMMIT_W=1` (dispatch and the ports are three there). The six `_m1`
+rows (`23ddc3d`) keep the one-engine queue and the two-cycle drain under the core-level memory tests. The formal models
+spell out their widths (`../riscv-formal/quantiumv_pipe/README.md`, "After W3").
+
+The exit gate, on a snapshot of `23ddc3d` (the complete core's gate at its smaller sizes, with the W3 stimulus
+`--triple --win16 --mem2` in every random profile):
+- **Lint** clean at the defaults, with every W3 knob at its two-wide value, with every knob of both tracks off, and on
+  the reference.
+- **Perf.** The new defaults' CSVs are the W3g gate's all-knobs runs, byte for byte, and at the two-wide values the
+  eight CSVs are the committed ones (`../perf/README.md`, "Results (the three-wide core)").
+- **Regression:** 288/288 at the defaults, 288/288 at the two-wide values, ref 82/82 (no row timed out).
+- **RVFI diff** with `--ooo`: 50/50 (s0b1; the gate's size was cut to one configuration, see below).
+- **OpenOCD** smoke 29/29 on both cores; `make run` hello and sum on both (sum exits 99 after 1,487 instructions on
+  both).
+- **ACT:** rv64im 202/204 (S-00 and `sv39_satp_access_test`, as committed); rv64imafdc 78/78 when it was stopped
+  (below).
+- **Lockstep**, Verilator, sram/cache x 0/8 wait states:
+  - A, the shipping profile (`--isa imafdc --priv msu --pmp --irq --smc --sv39 --pair --triple --ooo --xr --win
+    --win16 --mem2 --dc --mem-dense --deep`, interrupts at density 1), 1,000 x 4: 4,000/4,000. The ROB (32) was full in
+    3,950 runs; 1.72 M recoveries at execute, 90,388 keeping more than half of it and 133,916 removing more than half.
+  - S, the SoC's topology (`--memcfg-b soc`: the bus D$ out, the drain beat through the arbiter, 16-byte fetch), 100
+    each at 0 and 8 wait states: 200/200.
+  - L (late modes), I (interrupts off), M (an M-mode body), 100 x 4 each: 400/400 each.
+  - Z2, every W3 knob at its two-wide value, 50 x 4: 200/200.
+  - The corpora x 4: act-fd 426, act + fw + 100 random 307, smc, irq, dbg 200, all passing.
+  - Icarus 8 x 4: 32/32. REF vs REF 20 x 4: 80/80. Corruption self-test: every field class caught at the targeted
+    retirement. Kill matrix: 18/18.
+- **Mutation** at the new defaults:
+  - the 134 unit specs, 1,541/1,541;
+  - end to end p5a 12/12;
+  - the lockstep specs on logic W3 changed: `o3_lockstep` 11/11 and `o7a_lockstep` 2/2.
+  - `o3_lockstep` [5] (the queue does not roll back) first survived: at two engines the one-engine queue `qv_lsq` is
+    not built, so it changed dead code. `6135792` re-anchors it on `qv_lsq2` and moves `qv_lsq`'s copy to
+    `o3_lockstep_m1.json`, run at `QV_PIPE_MEM_ENGINES=1`; both killed within 8 programs.
+  - All 1,608 patterns and 195 sed mutants match.
+- **riscv-formal:** `pipe-w3h` (`../riscv-formal/quantiumv_pipe/README.md`, "After W3").
+
+**The gate was cut down while it ran** (user, 2026-12-01: keep every tool, remove the repetition):
+- RVFI diff ran one configuration instead of three: it is mostly a subset of lockstep.
+- The lockstep variants ran 100 programs per configuration instead of 300, Z2 ran 50 x 4, and the O4 point (Z0)
+  was dropped (gated at the last flip). Icarus ran 8 x 4 and REF vs REF 20 x 4.
+- Mutation ran end to end p5a only, and of the lockstep specs only those on logic W3 changed.
+- Formal ran only the shipping model.
+- ACT was stopped after 282 ELFs: on a microarchitectural step, lockstep's H1 and H2 run every ACT ELF on the core
+  against the reference, whose ACT results are logged.
+
 ## Where the core differs from ref_core.sv
 
 Architectural behavior is the same: the lockstep gate compares every retirement, a CSR snapshot, the bus

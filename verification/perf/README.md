@@ -22,6 +22,101 @@ never do.
 (and `make clean` in this directory for the kernels): re-run from clean after any
 RTL change.
 
+## Results (the three-wide core, 2026-12, branch `o4`)
+
+CPI, M mode, at the defaults since W3h: three instructions dispatched, issued to three ALU ports and committed a cycle
+(W3e to W3g), two memory engines (W3c), a store-buffer drain beat a cycle (W3a) and, in the SoC, 16-byte fetch (W3b):
+
+| Kernel | reference, sram | core, sram | reference, cache | core, cache | core before W3h, cache |
+|---|---|---|---|---|---|
+| memcpy | 3.78 | 1.32 | 3.90 | 0.57 | 0.73 |
+| crc32 | 3.03 | 0.60 | 3.04 | 0.60 | 0.60 |
+| qsort | 3.56 | 1.06 | 3.59 | 0.93 | 1.06 |
+| matmul | 3.63 | 0.65 | 3.66 | 0.48 | 0.62 |
+| sieve | 3.97 | 1.32 | 3.98 | 0.53 | 0.77 |
+| listchase | 3.80 | 0.52 | 3.91 | 0.49 | 0.68 |
+| mixedint | 4.00 | 1.05 | 4.01 | 0.44 | 0.63 |
+| trap (P10.0) | 4.00 | 1.36 | 4.00 | 1.36 | 1.43 |
+| fmatmul (F/D) | 4.61 | 0.65 | 4.68 | 0.62 | 0.64 |
+| fpmix (F/D) | 15.25 | 9.78 | 15.49 | 9.79 | 9.79 |
+
+On the SoC the core is 3.9 to 9.2 times faster than the reference (`trap` 2.9 times, `fpmix`, bound by its one
+divider, 1.6 times). Eight kernels run at under one cycle per instruction, and matmul, listchase and mixedint under 0.5.
+Cycles against the two-wide core (the complete core, the defaults before W3h):
+
+| kernel | M SoC | S SoC | M flat SRAM | S flat SRAM |
+|---|---|---|---|---|
+| memcpy | 484 -> 377 (-22.1 %) | 486 -> 376 (-22.6 %) | -0.7 % | -1.8 % |
+| crc32 | 5334 -> 5320 (-0.3 %) | 5348 -> 5329 (-0.4 %) | -0.1 % | -0.1 % |
+| qsort | 4895 -> 4303 (-12.1 %) | 5083 -> 4539 (-10.7 %) | -8.7 % | -7.3 % |
+| matmul | 2657 -> 2039 (-23.3 %) | 2666 -> 2101 (-21.2 %) | -4.8 % | -14.4 % |
+| sieve | 4547 -> 3112 (-31.6 %) | 3173 -> 3139 (-1.1 %) | -5.8 % | +0.1 % |
+| listchase | 1747 -> 1248 (-28.6 %) | 1805 -> 1803 (-0.1 %) | -25.6 % | -0.3 % |
+| mixedint | 2746 -> 1914 (-30.3 %) | 2747 -> 1971 (-28.2 %) | -1.4 % | -1.3 % |
+| trap | 8036 -> 7631 (-5.0 %) | 8644 -> 8239 (-4.7 %) | -5.0 % | -4.7 % |
+| fmatmul | 2419 -> 2331 (-3.6 %) | 2462 -> 2421 (-1.7 %) | -3.3 % | -1.9 % |
+| fpmix | 3937 -> 3936 (-0.0 %) | 3938 -> 3937 (-0.0 %) | -0.0 % | -0.0 % |
+| geomean | -16.57 % | -9.70 % | -5.85 % | -3.27 % |
+
+- No SoC kernel is slower in either mode. The one loss is S sieve on the flat SRAM, +0.1 % (5 cycles; not gated: fetch
+  and data share one bus there).
+- The new CSVs are the W3g gate's runs with every W3 knob on, byte for byte.
+- With every W3 knob at its two-wide value (`QV_PIPE_COMMIT_W=2 QV_PIPE_DISPATCH_W=2 QV_PIPE_ALU_PORTS=2
+  QV_PIPE_SB_PIPE=0 QV_PIPE_FETCH16=0 QV_PIPE_MEM_ENGINES=1`), the eight CSVs are the two-wide core's byte for byte
+  (checked in the exit gate).
+- The `_ox` pair is regenerated. The committed pair still had the 27 columns from before W3e (`23d70fe` added the
+  `s2_*` stack): the slice gates compared only the eight CSVs. At the two-wide values today's 36-column `_ox` is the
+  W3g gate's own two-wide run, byte for byte.
+- **D8 for the built core.** W3.0 predicted -17.3 % M and -13.9 % S for the whole track (mean -15.6); the build gives
+  -16.57 and -9.70 (mean -13.1).
+  - M holds (0.7 points).
+  - S misses by 4.2 points, all on listchase (W3.0 -25.3 %, measured -0.1 %): as at W3f, its dependent loads are
+    translated at the head, which the model does not see.
+  - The model of exactly what was built ("W3g built", the dword BTB) said -17.0 / -13.5: M within 0.4 points.
+
+### The three-wide fit (W3h)
+
+`ilp.py --fit w3h` fits the model on the shipping core's own traces (`run_perf.sh --ilptrace` at the new defaults).
+The fit's knobs are the built core's widths and rungs: three dispatches, commits and ALU ports, two memory ops a group
+on two engines with two D$ lookups, and a drain beat a cycle. The frontend is traced.
+
+It is validated downward against measured runs, on the built core's modelled frontend (the "W3g built" row, as W.0's
+fits were):
+
+| replayed as | M: model / measured | S: model / measured |
+|---|---|---|
+| without the third ALU port (W3f's core) | +0.3 % / +0.3 % | +0.2 % / +0.2 % |
+| the two-wide core (every W3 knob off, 8-byte fetch modelled) | +19.7 % / +19.9 % | +18.6 % / +10.7 % |
+
+- **M is the model** to 0.2 points on the geomean. The kernels furthest off are listchase (+33.9 against +40.0) and
+  qsort (+16.8 against +13.8).
+- **S misses the two-wide core by 7.9 points, all on memory under translation:**
+  - listchase +63.4 against +0.1;
+  - matmul +37.6 against +26.9;
+  - fmatmul +6.7 against +1.7.
+
+  In S the core's one translator is the bottleneck. A load's time in its engine includes its wait for the translator,
+  and the model charges that wait to the engine. Replayed with one engine, it queues those waits, while the core
+  pre-translates the next op behind the engine's access. W.0 and W3c found the same blind spot. A model of the shared
+  translator is what an S decision would need first (D8).
+
+Each rung taken off the shipping core (`ilp.py --fit w3h --set w3h`; cycles against the fit replayed on the same
+modelled frontend; geomean on the SoC):
+
+| taken off | M | S | what it is |
+|---|---|---|---|
+| the third ALU port | +0.4 % | +0.2 % | W3g |
+| the third dispatch (and the port) | +13.8 % | +9.6 % | W3f, W3g |
+| the third commit as well | +14.7 % | +10.4 % | W3e to W3g |
+| the second memory engine | +0.4 % | (+14.5 %) | W3c; S as in the validation, not to be trusted |
+| the drain beat a cycle | +0.1 % | +0.0 % | W3a |
+| 16-byte fetch | +11.9 % | +6.4 % | W3b; sieve M +45 %, memcpy +24 % |
+| every W3 knob | +15.2 % | +18.2 % | the two-wide core |
+
+- On the shipping core, 16-byte fetch and the third dispatch are each worth more than at the step where they came in:
+  W3b gave -3.9 % M at two-wide, and here it is +11.9 % to lose it. The rungs pay together, as W.0 said they would.
+- The third ALU port and the drain beat are worth under half a point each here, as at their steps.
+
 ## Results (the complete core, 2026-11, branch `OOO`)
 
 CPI, M mode, at the defaults since O7c: recovery at execute (O3), the window aligner, the BTB's direction counters and
