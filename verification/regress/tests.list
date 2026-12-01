@@ -9,9 +9,9 @@
 # "cores" names the builds a test is meaningful for (run_regress.sh --core):
 #   pipe  the main build, the pipelined core in design/pipe/ -- every row
 #   ref   the frozen multi-cycle reference, verification/reference/ref_core.sv
-#         (named `core` by -DQV_REF_AS_CORE) -- 81 rows
+#         (named `core` by -DQV_REF_AS_CORE) -- 82 rows
 # run_regress.sh --core X SKIPS any row not listing X, silently, so a row that
-# names neither core would just never run: there must be 238 rows listing pipe.
+# names neither core would just never run: there must be 288 rows listing pipe.
 #
 # The rows that omit ref are the design/*_tb.sv unit tests of a leaf module
 # (alu, c_expand, csr_file, divider, register_file) and of the divider's
@@ -24,11 +24,17 @@
 # reference's (state, fstate, TLB registers, ...). A new white-box test does
 # the same, so it runs on both.
 #
-# The core retires two instructions a cycle by default (O4). A testbench that
-# waits for dut.core0.commit_now with the channel-0 pc, or places an interrupt,
-# halt or step at an exact retirement, runs with one a cycle: its row passes
-# -DQV_PIPE_COMMIT_W=1 (dispatch and the ALU ports stay at two). The gates run
-# the whole list at the default and again with every O4 knob at 1.
+# The core retires three instructions a cycle by default (W3h; two from O4). A
+# testbench that waits for dut.core0.commit_now with the channel-0 pc, or places
+# an interrupt, halt or step at an exact retirement, runs with one a cycle: its
+# row passes -DQV_PIPE_COMMIT_W=1 (dispatch and the ALU ports stay at three). The
+# gates run the whole list at the default, with every W3 knob at its two-wide
+# value and with every O4 knob at 1.
+#
+# The _m1 rows keep the memory side of the two-wide core (one memory engine and
+# its queue qv_lsq, a drain beat every two cycles: -DQV_PIPE_MEM_ENGINES=1
+# -DQV_PIPE_SB_PIPE=0) under the core-level memory tests; the rows without the
+# suffix run two engines and the drain beat a cycle.
 
 # === design/*_tb.sv ===
 design_alu_tb|design/alu_tb.sv||design|pipe|pass|
@@ -328,11 +334,11 @@ pipe_lsu_dc_tb_p32|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass||-DQV_ROB_MAX=3
 tb_core_lsq_tb_r32|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
 tb_core_lsq_dc_tb_r32|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
 tb_core_dc_tb_r32|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
-tb_core_sb_tb_m2|testbench/core_sb_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_MEM_ENGINES=2
-tb_core_lsq_tb_m2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_PIPE_MEM_ENGINES=2
-tb_core_lsq_dc_tb_m2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=2
-tb_core_lsq_dc_tb_m2_q2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=2 -DQV_PIPE_LSQ_DEPTH=2
-tb_core_dc_tb_m2|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=2
-tb_soc_sb_halt_sba_tb_m2|testbench/soc_sb_halt_sba_tb.sv||design|pipe|pass|600|-DQV_PIPE_MEM_ENGINES=2
+tb_core_sb_tb_m1|testbench/core_sb_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_lsq_tb_m1|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_lsq_dc_tb_m1|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_lsq_dc_tb_m1_q2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0 -DQV_PIPE_LSQ_DEPTH=2
+tb_core_dc_tb_m1|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_soc_sb_halt_sba_tb_m1|testbench/soc_sb_halt_sba_tb.sv||design|pipe|pass|600|-DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
 tb_core_m_ext_tb_r32|testbench/core_m_ext_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8
 tb_core_m_ext_cache_tb_r32|testbench/core_m_ext_cache_tb.sv|testbench/core_cache_harness.sv|design|pipe|pass||-DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8
