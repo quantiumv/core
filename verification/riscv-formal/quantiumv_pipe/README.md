@@ -674,10 +674,13 @@ What the slices ran (each on its own tree, bitwuzla, 4 h cap a check unless name
 
 The exit gate's subset at the shipping widths (W3h, the tree of `23ddc3d`, 4 h cap, three at a time beside the
 lockstep gate):
-- `cover` (one instruction on channel 2) PASS.
-- `causal_ch2`, `pc_bwd_ch2` and `pc_fwd_ch2` passed every step through 14 and are in their last (15); `unique_ch2`
-  passed through 23 and is in its last (24). The first run (4 h cap at a load of about 25) stopped there too; the
-  second (10 h cap, at a load of 7 to 10) was still in those queries at the results commit. None failed. These are
+- `cover` (one instruction on channel 2, 3:15:10 CPU), `causal_ch2` (6:26:03) and `pc_bwd_ch2` (6:10:22) PASS.
+- `pc_fwd_ch2` (one solver query at step 15: smtbmc `-t 15:16`, the checks assert only at their last step) and
+  `unique_ch2` (one at step 24) reached the 10 h cap with no answer. None failed.
+- The first run, with a 4 h cap at a load of about 25 beside the lockstep gate, answered none of the five; the second
+  (10 h cap, at a load of 7 to 10, run 2026-12-01 and 02) gave the results above. At W3f `causal_ch2` and
+  `pc_bwd_ch2` passed in under 2 CPU-hours: the shipping model (a third ALU port, two engines and the drain beat on
+  top) costs about three times as much. These are
   the steps `pipe-w3` stopped at under its cap (W3e), and at W3f `causal_ch2` and `pc_bwd_ch2` passed in under 2
   CPU-hours: the shipping model (a third ALU port, two engines and the drain beat on top) is the larger one.
 
