@@ -56,10 +56,10 @@
    "why": "the aligner emits nothing, and so redirects nowhere, in a cycle it is flushed (qv_align: go needs !i_flush), and a restart at execute (xr_fe) flushes it: the two never meet"
   },
   {
-   "name": "core: the queue does not roll back",
+   "name": "core: the queue does not roll back (qv_lsq2, two engines)",
    "file": "core.sv",
-   "old": "                .i_kill(xr_kill), .i_kill_tag(xr_kill_tag),\n                .i_req(lsu_req)",
-   "new": "                .i_kill(1'b0), .i_kill_tag(xr_kill_tag),\n                .i_req(lsu_req)"
+   "old": "\n                      .BYPASS_EN(BYPASS_EN), .LSU_BYPASS(LSQ_BYPASS)) lsq0 (\n                .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),\n                .i_kill(xr_kill), .i_kill_tag(xr_kill_tag),",
+   "new": "\n                      .BYPASS_EN(BYPASS_EN), .LSU_BYPASS(LSQ_BYPASS)) lsq0 (\n                .clk(clk), .rst(rst), .i_flush(flush), .i_kill_vec(kill_vec),\n                .i_kill(1'b0), .i_kill_tag(xr_kill_tag),"
   },
   {
    "name": "core: the ROB does not roll back",
