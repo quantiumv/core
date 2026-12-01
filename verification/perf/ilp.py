@@ -1260,6 +1260,25 @@ CONFIGS_W3 += [('W3b built', wrow(2, ['db1', 'fe16'], bp='gshare')),
                ('W3c built', wrow(2, ['db1', 'fe16', 'mem2'], bp='gshare')),   # (W3c) on the BTB as built
                ('W3g built', wrow(3, [r for r in W3_RUNGS if r != 'bslots2'], bp='gshare'))]
 
+# (W3h) the three-wide core as it ships, fitted on its own traces: three dispatches, commits and ALU ports, two memory
+# ops a group on two engines with two D$ lookups, a drain beat a cycle (the frontend is traced: 16-byte fetch). Its
+# validation rows run on the modelled frontend of the built core (VREF: the "W3g built" row), against measured runs
+# with knobs turned back: the third ALU port (W3f's core) and every W3 knob (the two-wide core, 8-byte fetch)
+BASE_W3H = dict(BASE_W0, w=3, cw=3, alu_ports=3, fe_w=3, mem_n=2, engines=2, dc_ports=2, db=1)
+VREF_W3H = wrow(3, [r for r in W3_RUNGS if r != 'bslots2'], bp='gshare')
+W2_MEM = dict(mem_n=None, engines=1, dc_ports=None, db=2)          # the two-wide core's memory side
+VALID_W3H = [('w3f', cfg(VREF_W3H, alu_ports=2)), ('w2', wrow(2, [], bp='gshare', **W2_MEM))]
+VREF['w3h'] = VREF_W3H
+CONFIGS_W3H = [('base', cfg()), ('ref', VREF_W3H)] + [(n, cfg(VREF_W3H, kn)) for n, kn in (
+    ('-alu3', dict(alu_ports=2)),                                   # W3g
+    ('-disp3', dict(w=2, alu_ports=2, fe_w=2)),                     # W3f and W3g
+    ('-commit3', dict(w=2, cw=2, alu_ports=2, fe_w=2)),             # W3e, W3f and W3g
+    ('-mem2', dict(mem_n=None, engines=1, dc_ports=None)),          # W3c
+    ('-db1', dict(db=2)),                                           # W3a
+    ('-fe16', dict(fe_blk=8, fb_bytes=None, bp='gshare')),          # W3b
+    ('w2', wrow(2, [], bp='gshare', **W2_MEM)),                     # every W3 knob
+)]
+
 CONFIGS_O4 = [  # name, knobs: two-wide with the pair rules (O4.0)
     ('ooo rs4', dict(rs=4)),
     ('commit2 rob8 rs4', dict(w=2, rs=4, dispatch1=True, slot2=True, fpw1=True)),
@@ -1288,7 +1307,8 @@ def main():
     ap.add_argument('--config', default='cache')
     ap.add_argument('--mode', default='m')
     ap.add_argument('--kernels', default=' '.join(KERNELS))
-    ap.add_argument('--db', type=int, default=2, help='cycles from a drain beat to its response (2: the D$ passes a store through)')
+    ap.add_argument('--db', type=int, default=None,
+                    help="cycles from a drain beat to its response (default: the fit's, 2 but for w3h's 1)")
     ap.add_argument('--stats', action='store_true', help='(O5.0) also print the fit\'s memory statistics per kernel')
     ap.add_argument('--csv', help='(W.0) also write every replay to this file: kernel,kind,name,cycles,fit,ref,meas')
     ap.add_argument('--book-cons', action='store_true',
@@ -1296,28 +1316,32 @@ def main():
     ap.add_argument('--check', action='store_true',
                     help='(W.0) also count, per kernel and configuration, the cycles in which a replay exceeds a width '
                          'or the integer ports (the fit included)')
-    ap.add_argument('--set', default='o1', choices=('o1', 'o4', 'ox', 'o8', 'o5', 'o7', 'w', 'v', 'w3'),
+    ap.add_argument('--set', default='o1', choices=('o1', 'o4', 'ox', 'o8', 'o5', 'o7', 'w', 'v', 'w3', 'w3h'),
                     help='o1: the O1.0 configurations; o4: two-wide with the pair rules; ox: the complete-OOO milestones; '
                          'o8: the frontend steps (with --fit o3); w: three and four wide (W.0, with --fit w0); v: only '
                          'the fit and its reference (for the validation rows); w3: the three-wide track as built, '
-                         'step by step (W3.0, with --fit w0)')
-    ap.add_argument('--fit', default='o1', choices=('o1', 'o4', 'o3', 'o8', 'o7', 'w0') + tuple(BASE_UP),
+                         'step by step (W3.0, with --fit w0); w3h: each W3 rung taken off the shipping core (with '
+                         '--fit w3h)')
+    ap.add_argument('--fit', default='o1', choices=('o1', 'o4', 'o3', 'o8', 'o7', 'w0', 'w3h') + tuple(BASE_UP),
                     help='o1: fit one-wide traces with the station off (O1.0, O4.0); o4: fit traces of the core as built '
                          'after O4 (two-wide, the station on, issue cycles traced: OX.0); o3: ... after O3 (recovery at '
                          'execute, XR_EARLY); o8: ... after O8 (O5.0); o7: ... with the D$ and the big window (O7b); '
                          'w0: the shipping core (W.0), validated on its width-1 runs; v_c1 v_d1 v_a1 v_w1: those runs, '
-                         'fitted on their own traces (--base their CSV), validated on the shipping core (label w0)')
+                         'fitted on their own traces (--base their CSV), validated on the shipping core (label w0); '
+                         'w3h: the three-wide core (W3h), validated on its runs without the third port (w3f) and '
+                         'without every W3 knob (w2)')
     a = ap.parse_args()
     configs = {'o1': CONFIGS, 'o4': CONFIGS_O4, 'ox': CONFIGS_OX, 'o8': CONFIGS_O8, 'o5': CONFIGS_O5,
-               'o7': CONFIGS_O7, 'w': CONFIGS_W, 'v': CONFIGS_V, 'w3': CONFIGS_W3}[a.set]
+               'o7': CONFIGS_O7, 'w': CONFIGS_W, 'v': CONFIGS_V, 'w3': CONFIGS_W3, 'w3h': CONFIGS_W3H}[a.set]
     sfx = '_s' if a.mode == 's' else ''
     base = load_csv(a.base or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'baseline_pipe%s.csv' % sfx))
-    fitp = dict({'o4': BASE_O4, 'o3': BASE_O3, 'o8': BASE_O8, 'o7': BASE_O7, 'w0': BASE_W0}.get(
+    fitp = dict({'o4': BASE_O4, 'o3': BASE_O3, 'o8': BASE_O8, 'o7': BASE_O7, 'w0': BASE_W0, 'w3h': BASE_W3H}.get(
         a.fit, BASE_UP.get(a.fit, BASE)))
-    fitp['db'] = a.db
+    if a.db is not None:
+        fitp['db'] = a.db
     if a.book_cons:
         fitp['book_iss'] = False
-    valid = {'o4': VALID_O4, 'o3': [], 'o8': VALID_O8, 'o7': VALID_O7, 'w0': VALID_W0}.get(
+    valid = {'o4': VALID_O4, 'o3': [], 'o8': VALID_O8, 'o7': VALID_O7, 'w0': VALID_W0, 'w3h': VALID_W3H}.get(
         a.fit, VALID_UP if a.fit in BASE_UP else VALID)
     vals = {}
     if a.validate:
