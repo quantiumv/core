@@ -1,0 +1,111 @@
+{
+ "dut": "design/pipe/qv_align2.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_align.sv",
+  "design/pipe/qv_align2.sv",
+  "design/pipe/qv_fifo.sv",
+  "design/pipe/qv_ras.sv",
+  "design/pipe/qv_bht.sv"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "tb": "design/pipe/qv_align_hint_tb.sv",
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_align_hint_tb.ONE_OK=1",
+  "-Pqv_align_hint_tb.WIN=1",
+  "-Pqv_align_hint_tb.THREE=1",
+  "-Pqv_align_hint_tb.ONE_COND=1"
+ ],
+ "mutants": [
+  {
+   "name": "the next entry's unconfirmed hint is not sent back when three use up both entries",
+   "old": "            if (THREE && !o_redirect_valid && !conf0_1 && !conf1_1 && !conf2_1 && nseq && i_buf1_hint && cur == 4'd8) begin",
+   "new": "            if (1'b0 && THREE && !o_redirect_valid && !conf0_1 && !conf1_1 && !conf2_1 && nseq && i_buf1_hint && cur == 4'd8) begin"
+  },
+  {
+   "name": "... and is sent back to the dword after the head",
+   "old": "                o_redirect_pc    = base + 64'd16;",
+   "new": "                o_redirect_pc    = base + 64'd8;"
+  },
+  {
+   "name": "a hint slot 2 confirmed in the next entry is sent back for",
+   "old": "!conf0_1 && !conf1_1 && !conf2_1 && nseq",
+   "new": "!conf0_1 && !conf1_1 && nseq"
+  },
+  {
+   "name": "a head hint slot 2 confirmed is sent back for",
+   "old": "!conf0 && !conf1 && !conf2 && i_buf_hint",
+   "new": "!conf0 && !conf1 && i_buf_hint"
+  },
+  {
+   "name": "slot 2 follows a slot 1 predicted taken",
+   "old": "            if (THREE && o_push1_valid && !o_redirect_valid && cur < wend && i_push_ready3) begin",
+   "new": "            if (THREE && o_push1_valid && cur < wend && i_push_ready3) begin"
+  },
+  {
+   "name": "slot 2 goes out without room for three",
+   "old": "            if (THREE && o_push1_valid && !o_redirect_valid && cur < wend && i_push_ready3) begin",
+   "new": "            if (THREE && o_push1_valid && !o_redirect_valid && cur < wend) begin"
+  },
+  {
+   "name": "slot 2 goes out without slot 1",
+   "old": "            if (THREE && o_push1_valid && !o_redirect_valid && cur < wend && i_push_ready3) begin",
+   "new": "            if (THREE && o_push0_valid && !o_redirect_valid && cur < wend && i_push_ready3) begin",
+   "equivalent": true,
+   "note": "slot 1 is left out only at halfword 7 (slot 2 waits there too), with no room for two (none for three then) or by ONE_COND (which leaves slot 2's conditional out as well): o_push1_valid only guards"
+  },
+  {
+   "name": "a return in slot 2 ignores a call in slot 1",
+   "old": "            ras_ok2  = (o_ras_op1 == 2'b01) ? 1'b1 : ras_ok1;",
+   "new": "            ras_ok2  = ras_ok1;"
+  },
+  {
+   "name": "... and returns to slot 0's call",
+   "old": "            ras_tgt2 = (o_ras_op1 == 2'b01) ? o_ras_addr1 : ras_tgt1;",
+   "new": "            ras_tgt2 = ras_tgt1;"
+  },
+  {
+   "name": "slot 2's crossing first half is not kept",
+   "old": "                if (s2.stash) begin",
+   "new": "                if (1'b0 && s2.stash) begin"
+  },
+  {
+   "name": "a hint slot 2 confirmed in the next entry drops only the head",
+   "old": "                        cur = conf2_1 ? 4'd8 : 4'd4;",
+   "new": "                        cur = 4'd4;"
+  },
+  {
+   "name": "slot 2's predicted target is not followed",
+   "old": "                        o_redirect_pc    = o_push2_data.pred_tgt;",
+   "new": "                        o_redirect_pc    = o_push2_data.pc + 64'd4;"
+  },
+  {
+   "name": "slot 2's RAS op is not made",
+   "old": "                o_ras_op2   = ras_op_of(o_push2_data.raw);",
+   "new": "                o_ras_op2   = 2'b00;"
+  },
+  {
+   "name": "slot 2's RAS push has slot 1's return address",
+   "old": "                o_ras_addr2 = o_push2_data.pc + (o_push2_data.rvc ? 64'd2 : 64'd4);",
+   "new": "                o_ras_addr2 = o_ras_addr1;"
+  },
+  {
+   "name": "slot 2's conditional goes out beside slot 1's",
+   "old": "&& (qv_is_cond(o_push0_data.raw) || qv_is_cond(o_push1_data.raw))) begin",
+   "new": "&& qv_is_cond(o_push0_data.raw)) begin"
+  },
+  {
+   "name": "slot 2's conditional goes out beside slot 0's",
+   "old": "&& (qv_is_cond(o_push0_data.raw) || qv_is_cond(o_push1_data.raw))) begin",
+   "new": "&& qv_is_cond(o_push1_data.raw)) begin"
+  }
+ ]
+}

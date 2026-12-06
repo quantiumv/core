@@ -83,8 +83,37 @@ package qv_pkg;
     // because packed-struct tag fields need a compile-time width.
     // qv_rob.sv may still be instantiated smaller; the tag is then just
     // wider than strictly needed, which is harmless.
-    localparam int QV_ROB_DEPTH = 8;
+    // (O7) The depth is the largest ROB a build may instantiate, from the define QV_ROB_MAX (default 32 since O7c, 8
+    // before). A formal build pins it at 8 on its command line, and every formal top asserts that, so its models keep
+    // 4-bit tags.
+`ifndef QV_ROB_MAX
+`define QV_ROB_MAX 32
+`endif
+    localparam int QV_ROB_DEPTH = `QV_ROB_MAX;
     localparam int QV_ROB_TAG_W = $clog2(QV_ROB_DEPTH) + 1;  // index + wrap bit
+
+    // (O3) The distance from ROB pointer p to tag t. Both are pointers of a ROB whose pointers are ptr_w bits
+    // (the index and the wrap bit), zero-extended to QV_ROB_TAG_W; when the ROB is smaller than QV_ROB_DEPTH the
+    // wrap bit is bit ptr_w-1, not the tag's top bit, so the difference is taken modulo 2^ptr_w.
+    function automatic logic [QV_ROB_TAG_W-1:0] qv_rob_dist(input logic [QV_ROB_TAG_W-1:0] t,
+                                                            input logic [QV_ROB_TAG_W-1:0] p, input int ptr_w);
+        return (t - p) & QV_ROB_TAG_W'((1 << ptr_w) - 1);
+    endfunction
+
+    // (O3) the speculative return-address stack as an instruction left it (qv_ras with REPAIR > 0; every field 0
+    // otherwise): its top entry's index, how many entries it holds and that top entry. A recovery at execute puts
+    // the stack back as the mispredicted branch left it. Sized for qv_ras DEPTH up to 8.
+    // (O8a) and the global history (qv_gshare) as it was before the instruction, whether the instruction is a
+    // conditional branch and which way it was predicted: a recovery at execute puts the history back as the branch
+    // left it (every field 0 without qv_gshare). Up to 12 history bits.
+    typedef struct packed {
+        logic [2:0]  ptr;
+        logic [3:0]  cnt;
+        logic [63:0] top;
+        logic [11:0] gh;
+        logic        gc;
+        logic        gp;
+    } ras_snap_t;
 
     // Frontend -> instruction queue.
     typedef struct packed {
@@ -103,6 +132,7 @@ package qv_pkg;
         logic        xl;
         logic [43:0] pg_lo;
         logic [43:0] pg_hi;
+        ras_snap_t   ras_snap;     // (O3) the return-address stack after this instruction (core.sv adds it)
     } fe_instr_t;
 
     // Decode -> issue.
@@ -156,6 +186,7 @@ package qv_pkg;
         logic        fp_fmt;
         logic [1:0]  fp_ityp;
         logic [2:0]  fp_rm;
+        ras_snap_t   ras_snap;     // (O3) fe_instr_t's, to the ROB
     } uop_t;
 
     // One reorder-buffer entry.
@@ -170,20 +201,8 @@ package qv_pkg;
         logic [63:0] next_pc;      // the predicted next pc until the result overrides it
         logic        mispredict;   // next_pc differs from the prediction: redirect at commit
         logic [4:0]  fflags;       // F/D: the exception flags an FPU op raised, accrued into fflags at commit
+        logic        recovered;    // (O3) the mispredict was recovered at execute: commit does not redirect again
     } rob_entry_t;
-
-    // RVFI source-operand capture, taken at issue: regfile0 has only two
-    // read ports and they belong to whatever is issuing that cycle, so an
-    // older instruction's rs1/rs2 values can't be re-read at commit.
-    // Always declared (not gated on RISCV_FORMAL) so module port lists
-    // stay identical with and without formal; it costs nothing when
-    // nothing reads it.
-    typedef struct packed {
-        logic [4:0]  rs1_addr;
-        logic [63:0] rs1_rdata;
-        logic [4:0]  rs2_addr;
-        logic [63:0] rs2_rdata;
-    } rvfi_shadow_t;
 
     // A memory op's outcome, held by the LSU from its completion until it
     // commits (only the ROB head ever sits in between): its exception, if
@@ -220,6 +239,10 @@ package qv_pkg;
         logic        trig_debug;   // see uop_t
         logic        trig_exc;
         logic        rd_fp;        // F/D: rd is an FP register (fprf0, the FP producer table)
+        // RVFI's source registers (0 when unused or an FP register); their values are the operands the uop's unit
+        // took, kept by core.sv (RISCV_FORMAL only).
+        logic [4:0]  rvfi_rs1;
+        logic [4:0]  rvfi_rs2;
     } rob_ctrl_t;
 
     // Issue -> functional unit.
@@ -365,6 +388,163 @@ package qv_pkg;
     endfunction
 
     // ---- F/D section end ----
+
+    // O1: one operand of a reservation-station entry: ready with its value, or waiting for the producer whose ROB
+    // tag is `tag`. A late producer (a CSR op: its rd value is made at commit) is woken only by the commit bus; its
+    // unit's writeback carries just the ALU's pass of its source.
+    typedef struct packed {
+        logic                    rdy;
+        logic                    late;
+        logic [QV_ROB_TAG_W-1:0] tag;
+        logic [63:0]             value;
+    } rs_opnd_t;
+
+    // O1: the issue port a reservation-station entry goes to. ALU and BRU share one (they share the writeback bus);
+    // the divider and the FPU's divide/square root (FDS) take their entries in program order.
+    typedef enum logic [2:0] {
+        QV_RS_ALU,
+        QV_RS_BRU,
+        QV_RS_DIV,
+        QV_RS_FPU,
+        QV_RS_FDS
+    } qv_rs_kind_e;
+
+    // O1: one reservation-station entry: the unit request it becomes, operands apart (fu_req_t's fields for ALU,
+    // BRU and DIV; fpu_req_t's for FPU and FDS, op being a qv_fp_op_e), and its three operands (c: the FMA's third).
+    // An operand the instruction does not use is ready, with its immediate (or 0).
+    typedef struct packed {
+        qv_rs_kind_e             kind;
+        logic [QV_ROB_TAG_W-1:0] tag;
+        logic [4:0]              op;
+        logic                    is_word;
+        logic [63:0]             pc;
+        logic [63:0]             imm;
+        logic                    rvc;
+        logic [63:0]             pred_next;
+        logic                    fmt;
+        logic [1:0]              ityp;
+        logic [2:0]              rm;
+        rs_opnd_t                a;
+        rs_opnd_t                b;
+        rs_opnd_t                c;
+    } rs_entry_t;
+
+    // W3r: the buses an operand waits on, as one array, shared by issue's resolvers, its station (qv_rs) and the
+    // load/store queue (qv_lsq). Bus i carries a result for the ROB tag it names:
+    //   QV_BI_ALU + k  ALU port k (port 0 also takes branches; port 1 is O4d's, port 2 W3g's, '0 without them)
+    //   QV_BI_LSU + k  the LSU's writeback k (engine 1's is W3c's, '0 with one engine)
+    //   QV_BI_DIV      the divider's
+    //   QV_BI_FPU      the FPU's (its value: the flags go to the ROB only)
+    //   QV_BI_CMT      commit's: an integer rd written to regfile0 (the only bus a late operand wakes on: a CSR
+    //                  op's unit writeback is just the ALU's pass of its source operand)
+    // A tag has one producer, which writes back once and before it commits, so at most one bus carries a tag in a
+    // cycle (core.sv asserts it); where several could, the lowest-numbered one wins.
+    // qv_mkbus, qv_bus_hit and qv_bus_val below are written out bus by bus for these counts (core.sv checks QV_NB).
+    localparam int QV_NB_ALU = 3;
+    localparam int QV_NB_LSU = 2;
+    localparam int QV_BI_ALU = 0;
+    localparam int QV_BI_LSU = QV_BI_ALU + QV_NB_ALU;
+    localparam int QV_BI_DIV = QV_BI_LSU + QV_NB_LSU;
+    localparam int QV_BI_FPU = QV_BI_DIV + 1;
+    localparam int QV_BI_CMT = QV_BI_FPU + 1;
+    localparam int QV_NB     = QV_BI_CMT + 1;
+
+    typedef struct packed {
+        logic                    valid;
+        logic [QV_ROB_TAG_W-1:0] tag;
+        logic [63:0]             value;
+    } qv_wbus_t;
+    typedef qv_wbus_t [QV_NB-1:0] qv_buses_t;
+
+    localparam logic [QV_NB-1:0] QV_BM_ALL = '1;
+    localparam logic [QV_NB-1:0] QV_BM_ALU = QV_NB'(((1 << QV_NB_ALU) - 1) << QV_BI_ALU);
+    localparam logic [QV_NB-1:0] QV_BM_LSU = QV_NB'(((1 << QV_NB_LSU) - 1) << QV_BI_LSU);
+    localparam logic [QV_NB-1:0] QV_BM_FPU = QV_NB'(1 << QV_BI_FPU);
+    localparam logic [QV_NB-1:0] QV_BM_CMT = QV_NB'(1 << QV_BI_CMT);
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    // the array from the units' writebacks (only valid, tag and value are read)
+    function automatic qv_buses_t qv_mkbus(input wb_t wb, input wb_t wbp, input wb_t wbq, input wb_t wbl,
+                                           input wb_t wbl1, input wb_t wbd, input wb_fp_t wbf, input wb_t wbc);
+        qv_buses_t b;
+        b[QV_BI_ALU]     = {wb.valid,  wb.tag,  wb.value};
+        b[QV_BI_ALU + 1] = {wbp.valid, wbp.tag, wbp.value};
+        b[QV_BI_ALU + 2] = {wbq.valid, wbq.tag, wbq.value};
+        b[QV_BI_LSU]     = {wbl.valid, wbl.tag, wbl.value};
+        b[QV_BI_LSU + 1] = {wbl1.valid, wbl1.tag, wbl1.value};
+        b[QV_BI_DIV]     = {wbd.valid, wbd.tag, wbd.value};
+        b[QV_BI_FPU]     = {wbf.valid, wbf.tag, wbf.value};
+        b[QV_BI_CMT]     = {wbc.valid, wbc.tag, wbc.value};
+        return b;
+    endfunction
+
+    // the buses an operand may be taken off in the very cycle they carry its producer: the ALU ports' and the FPU's
+    // with BYPASS_EN, the LSU's with LSU_BYPASS as well; never the divider's or commit's (they make it ready from the
+    // next cycle, as the ROB lookup does for issue)
+    function automatic logic [QV_NB-1:0] qv_byp_mask(input logic bypass_en, input logic lsu_bypass);
+        return (bypass_en ? (QV_BM_ALU | QV_BM_FPU) : '0) | ((bypass_en && lsu_bypass) ? QV_BM_LSU : '0);
+    endfunction
+
+    // the buses among m that carry tag t now. (These two are written out bus by bus: as loops they make a whole-core
+    // simulation about half as fast under Icarus, which runs them some hundred times a cycle. An element is copied
+    // before its fields are read, also for Icarus.)
+    function automatic logic [QV_NB-1:0] qv_bus_hit(input qv_buses_t b, input logic [QV_ROB_TAG_W-1:0] t,
+                                                    input logic [QV_NB-1:0] m);
+        logic [QV_NB-1:0] h;
+        qv_wbus_t         a0, a1, a2, l0, l1, dv, fp, cm;
+        a0 = b[QV_BI_ALU]; a1 = b[QV_BI_ALU + 1]; a2 = b[QV_BI_ALU + 2]; l0 = b[QV_BI_LSU]; l1 = b[QV_BI_LSU + 1];
+        dv = b[QV_BI_DIV]; fp = b[QV_BI_FPU]; cm = b[QV_BI_CMT];
+        h[QV_BI_ALU]     = m[QV_BI_ALU]     && a0.valid && (a0.tag == t);
+        h[QV_BI_ALU + 1] = m[QV_BI_ALU + 1] && a1.valid && (a1.tag == t);
+        h[QV_BI_ALU + 2] = m[QV_BI_ALU + 2] && a2.valid && (a2.tag == t);
+        h[QV_BI_LSU]     = m[QV_BI_LSU]     && l0.valid && (l0.tag == t);
+        h[QV_BI_LSU + 1] = m[QV_BI_LSU + 1] && l1.valid && (l1.tag == t);
+        h[QV_BI_DIV]     = m[QV_BI_DIV]     && dv.valid && (dv.tag == t);
+        h[QV_BI_FPU]     = m[QV_BI_FPU]     && fp.valid && (fp.tag == t);
+        h[QV_BI_CMT]     = m[QV_BI_CMT]     && cm.valid && (cm.tag == t);
+        return h;
+    endfunction
+
+    // the value on the lowest-numbered bus in h (0 with none)
+    function automatic logic [63:0] qv_bus_val(input qv_buses_t b, input logic [QV_NB-1:0] h);
+        qv_wbus_t a0, a1, a2, l0, l1, dv, fp, cm;
+        a0 = b[QV_BI_ALU]; a1 = b[QV_BI_ALU + 1]; a2 = b[QV_BI_ALU + 2]; l0 = b[QV_BI_LSU]; l1 = b[QV_BI_LSU + 1];
+        dv = b[QV_BI_DIV]; fp = b[QV_BI_FPU]; cm = b[QV_BI_CMT];
+        return h[QV_BI_ALU] ? a0.value : h[QV_BI_ALU + 1] ? a1.value : h[QV_BI_ALU + 2] ? a2.value : h[QV_BI_LSU] ? l0.value
+             : h[QV_BI_LSU + 1] ? l1.value : h[QV_BI_DIV] ? dv.value : h[QV_BI_FPU] ? fp.value
+             : h[QV_BI_CMT] ? cm.value : 64'b0;
+    endfunction
+
+    // O1/O4: the rules for an operand that waits for its producer. Its next state takes the bus that carries its
+    // producer's tag (a late one only the commit bus) ...
+    function automatic rs_opnd_t qv_opnd_wake(input rs_opnd_t o, input qv_buses_t b);
+        rs_opnd_t         n;
+        logic [QV_NB-1:0] h;
+        n = o;
+        h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);
+        if (!o.rdy && (h != '0)) begin
+            n.rdy   = 1'b1;
+            n.value = qv_bus_val(b, h);
+        end
+        return n;
+    endfunction
+
+    // ... it may still be taken in this cycle off a same-cycle source (m: qv_byp_mask) ...
+    function automatic logic qv_opnd_byp(input rs_opnd_t o, input qv_buses_t b, input logic [QV_NB-1:0] m);
+        return !o.late && (qv_bus_hit(b, o.tag, m) != '0);
+    endfunction
+
+    // ... with this value (an operand that is ready, or one qv_opnd_byp takes now)
+    function automatic logic [63:0] qv_opnd_now(input rs_opnd_t o, input qv_buses_t b, input logic [QV_NB-1:0] m);
+        return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // O4d: an ALU op that needs the multiplier (defaults/alu_ops.sv: MUL, MULH, MULHSU, MULHU; MULW is MUL with
+    // is_word), which only ALU port 0 has
+    function automatic logic qv_is_mul(input logic [4:0] op);
+        return (op >= 5'b01110) && (op <= 5'b10001);
+    endfunction
 
     // What kind of control-flow instruction an encoding is (32-bit, or RVC with raw[31:16] = 0), for the branch
     // predictors: 0 none, 1 direct (conditional branch, JAL, C.J, C.BEQZ/C.BNEZ: the target is in the encoding),

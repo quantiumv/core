@@ -1,0 +1,38 @@
+{
+ "dut": "design/pipe/qv_ras.sv",
+ "tb": "design/pipe/qv_ras_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_ras.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_ras_tb.REPAIR=2",
+  "-Pqv_ras_tb.OPS3=1"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "the circular stack ignores the third op",
+   "old": "                    p_q <= p2;\n                    n_q <= n2;",
+   "new": "                    p_q <= p1;\n                    n_q <= n1;"
+  },
+  {
+   "name": "the third push is not written",
+   "old": "                    if (i_sp_op2 == 2'b01) a_q[p2] <= i_sp_addr2;",
+   "new": "                    if (1'b0) a_q[p2] <= i_sp_addr2;"
+  },
+  {
+   "name": "the third snapshot's top misses the second push",
+   "old": "((i_sp_op1 == 2'b01) && (p2 == p1)) ? i_sp_addr1",
+   "new": "1'b0 ? i_sp_addr1"
+  }
+ ]
+}

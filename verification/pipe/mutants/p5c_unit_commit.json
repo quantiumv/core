@@ -64,8 +64,8 @@
   },
   {
    "name": "SRET does not redirect",
-   "old": "(commit && (trap_fx || mret_fx || sret_fx || i_head_entry.mispredict",
-   "new": "(commit && (trap_fx || mret_fx || i_head_entry.mispredict"
+   "old": "(commit && (trap_fx || mret_fx || sret_fx || s_mp[0]",
+   "new": "(commit && (trap_fx || mret_fx || s_mp[0]"
   },
   {
    "name": "MRET legalizes MPP = 2",

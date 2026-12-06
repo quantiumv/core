@@ -6,11 +6,17 @@ Join the [Discord](https://discord.gg/sQjhBvWXjF) if you want to take part.
 ## What's here
 
 **Core** (`design/pipe/core.sv`, module `core`): a pipelined core that one hart runs on.
-Fetch, align (RVC), decode, in-order issue into a reorder buffer, ALU / branch / divide /
-floating-point / load-store units, and in-order commit, which owns every architectural effect (register
-writes, CSRs, traps, privilege changes, interrupts and debug entry). Single issue; fetch runs back to
-back and predicts branches (a target buffer, a history table, a return-address stack); loads execute at
-the head of the ROB, and stores to RAM retire into a store buffer that writes them out behind it.
+Fetch, align (RVC), decode, in-order dispatch into a 32-entry reorder buffer, out-of-order issue from an
+8-entry reservation station to three ALUs and the branch / divide / floating-point units, two load/store engines, and
+in-order commit, which owns every architectural effect (register writes, CSRs, traps, privilege changes, interrupts
+and debug entry). Three instructions dispatched and three committed a cycle; fetch runs back to back (16-byte blocks
+in the SoC), the aligner takes any three instructions a cycle across two fetch-buffer entries, and branches are
+predicted (a target buffer with direction counters, a global-history predictor in front of a history table, a
+return-address stack); a mispredicted branch recovers when it executes (everything younger is killed and fetch
+restarts at once); memory ops wait for their operands in an 8-entry load/store queue and are taken in program order
+by two engines (two in a dispatch group), a plain load from RAM before it reaches the head of the ROB and from a
+2 KiB D$ inside the core (two lookups a cycle), and stores to RAM retire into a store buffer that writes them out
+behind it, one a cycle.
 Translated code runs at nearly untranslated speed (fetch reuses its last page, the data side looks up its
 TLB before the head), and CSR reads and trap-CSR writes do not flush the pipeline.
 
@@ -28,8 +34,8 @@ It doesn't have misaligned access support (those trap) or hardware performance c
 `minstret`. An access to a CSR that doesn't exist traps. `QV_FPU_EN=0` builds it without F/D, `QV_ZICNTR_EN=0`
 without Zicntr.
 
-**SoC** (`design/soc.sv`): the core, write-through L1 I/D caches, and Wishbone
-peripherals.
+**SoC** (`design/soc.sv`): the core, a write-through L1 I$ (and a D$ on the bus when the core is built without
+its own, `QV_PIPE_DCACHE=0`), and Wishbone peripherals.
 
 | Address | Device |
 |---|---|

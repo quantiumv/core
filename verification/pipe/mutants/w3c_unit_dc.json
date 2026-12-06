@@ -1,0 +1,45 @@
+{
+ "dut": "design/pipe/qv_dc.sv",
+ "tb": "design/pipe/qv_dc_tb.sv",
+ "files": [
+  "design/pipe/qv_dc.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "the second lookup reads the first's line",
+   "old": "assign o_hit1 = valid_q[l1_idx] && (tag_q[l1_idx] == l1_tag);",
+   "new": "assign o_hit1 = valid_q[l_idx] && (tag_q[l_idx] == l1_tag);"
+  },
+  {
+   "name": "the second lookup ignores valid",
+   "old": "assign o_hit1 = valid_q[l1_idx] && (tag_q[l1_idx] == l1_tag);",
+   "new": "assign o_hit1 = (tag_q[l1_idx] == l1_tag);"
+  },
+  {
+   "name": "the second lookup returns the first's dword",
+   "old": "assign o_dat1 = data_q[l1_idx][l1_word];",
+   "new": "assign o_dat1 = data_q[l1_idx][l_word];"
+  },
+  {
+   "name": "a refill for the second lookup fills the first's line",
+   "old": "wire [31:3]   f_rq    = i_fill_sel1 ? i_addr1 : i_addr;",
+   "new": "wire [31:3]   f_rq    = i_addr;"
+  },
+  {
+   "name": "a refill takes the second address always",
+   "old": "wire [31:3]   f_rq    = i_fill_sel1 ? i_addr1 : i_addr;",
+   "new": "wire [31:3]   f_rq    = i_addr1;"
+  }
+ ]
+}

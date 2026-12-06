@@ -9,9 +9,9 @@
 # "cores" names the builds a test is meaningful for (run_regress.sh --core):
 #   pipe  the main build, the pipelined core in design/pipe/ -- every row
 #   ref   the frozen multi-cycle reference, verification/reference/ref_core.sv
-#         (named `core` by -DQV_REF_AS_CORE) -- 78 rows
+#         (named `core` by -DQV_REF_AS_CORE) -- 82 rows
 # run_regress.sh --core X SKIPS any row not listing X, silently, so a row that
-# names neither core would just never run: there must be 136 rows listing pipe.
+# names neither core would just never run: there must be 288 rows listing pipe.
 #
 # The rows that omit ref are the design/*_tb.sv unit tests of a leaf module
 # (alu, c_expand, csr_file, divider, register_file) and of the divider's
@@ -23,12 +23,26 @@
 # `ifndef QV_REF_AS_CORE takes the pipelined core's, the else half is the
 # reference's (state, fstate, TLB registers, ...). A new white-box test does
 # the same, so it runs on both.
+#
+# The core retires three instructions a cycle by default (W3h; two from O4). A
+# testbench that waits for dut.core0.commit_now with the channel-0 pc, or places
+# an interrupt, halt or step at an exact retirement, runs with one a cycle: its
+# row passes -DQV_PIPE_COMMIT_W=1 (dispatch and the ALU ports stay at three). The
+# gates run the whole list at the default, with every W3 knob at its two-wide
+# value and with every O4 knob at 1.
+#
+# The _m1 rows keep the memory side of the two-wide core (one memory engine and
+# its queue qv_lsq, a drain beat every two cycles: -DQV_PIPE_MEM_ENGINES=1
+# -DQV_PIPE_SB_PIPE=0) under the core-level memory tests; the rows without the
+# suffix run two engines and the drain beat a cycle.
 
 # === design/*_tb.sv ===
 design_alu_tb|design/alu_tb.sv||design|pipe|pass|
 design_c_expand_tb|design/c_expand_tb.sv||design|pipe|pass|
 design_cache_complex_tb|design/cache_complex_tb.sv||design|ref,pipe|pass|
 design_cache_complex_slow_tb|design/cache_complex_tb.sv||design|ref,pipe|pass||-Pcache_complex_tb.DN_WAIT=3
+design_cache_complex_nodc_tb|design/cache_complex_tb.sv||design|ref,pipe|pass||-Pcache_complex_tb.DC_EN=0
+design_cache_complex_nodc_slow_tb|design/cache_complex_tb.sv||design|ref,pipe|pass||-Pcache_complex_tb.DC_EN=0 -Pcache_complex_tb.DN_WAIT=3
 design_clint_tb|design/clint_tb.sv||design|ref,pipe|pass|
 design_csr_file_priv_random_tb|design/csr_file_priv_random_tb.sv||design|pipe|pass|
 design_csr_file_random_tb|design/csr_file_random_tb.sv||design|pipe|pass|
@@ -36,12 +50,14 @@ design_csr_file_tb|design/csr_file_tb.sv||design|pipe|pass|
 design_csr_file_zicntr_tb|design/csr_file_tb.sv||design|pipe|pass||-Pcsr_file_tb.ZICNTR_EN=1
 design_csr_file_fp_tb|design/csr_file_fp_tb.sv||design|pipe|pass|
 design_dcache_random_tb|design/dcache_random_tb.sv||design|ref,pipe|pass|
+design_dcache_random_slow_tb|design/dcache_random_tb.sv||design|ref,pipe|pass||-Pdcache_random_tb.DN_WAIT_MAX=3
 design_dcache_tb|design/dcache_tb.sv||design|ref,pipe|pass|
 design_divider_random_tb|design/divider_random_tb.sv||design|pipe|pass|
 design_divider_tb|design/divider_tb.sv||design|pipe|pass|
 design_divider_kill_tb|design/divider_kill_tb.sv||design|pipe|pass|
 design_icache_random_tb|design/icache_random_tb.sv||design|ref,pipe|pass|
 design_icache_tb|design/icache_tb.sv||design|ref,pipe|pass|
+design_icache_random_pair_tb|design/icache_random_tb.sv||design|ref,pipe|pass||-Picache_random_tb.PAIR=1
 design_plic_tb|design/plic_tb.sv||design|ref,pipe|pass|
 design_register_file_tb|design/register_file_tb.sv||design|pipe|pass|
 design_uart16550_tb|design/uart16550_tb.sv||design|ref,pipe|pass|
@@ -74,47 +90,51 @@ tb_soc_c_regression_tb|testbench/soc_c_regression_tb.sv||design|ref,pipe|pass|
 tb_soc_interrupt_tb|testbench/soc_interrupt_tb.sv||design|ref,pipe|pass|
 tb_soc_tb|testbench/soc_tb.sv||design|ref,pipe|pass|
 tb_soc_uart_rx_tb|testbench/soc_uart_rx_tb.sv||design|ref,pipe|pass|
-tb_soc_uart_plic_tb|testbench/soc_uart_plic_tb.sv||design|ref,pipe|pass|
-tb_soc_sba_running_tb|testbench/soc_sba_running_tb.sv||design|ref,pipe|pass|
+tb_soc_uart_plic_tb|testbench/soc_uart_plic_tb.sv||design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_soc_sba_running_tb|testbench/soc_sba_running_tb.sv||design|ref,pipe|pass|900
 tb_soc_sb_halt_sba_tb|testbench/soc_sb_halt_sba_tb.sv||design|pipe|pass|600
 
 # === testbench/*_tb.sv (core_wb4_sram_harness) ===
 tb_core_a_ext_tb|testbench/core_a_ext_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sb_tb|testbench/core_sb_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass|
+tb_core_sb_tb|testbench/core_sb_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_lsq_tb|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0
+tb_core_lsq_dc_tb|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1
+tb_core_dc_tb|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1
+tb_core_dc_bus_tb|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=0
 tb_core_bus_fault_trap_tb|testbench/core_bus_fault_trap_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/state_reached_monitor.sv|design|ref,pipe|pass|
 tb_core_c_ext_tb|testbench/core_c_ext_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_c_illegal_trap_tb|testbench/core_c_illegal_trap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_csr_readonly_trap_tb|testbench/core_csr_readonly_trap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_debug_csr_violation_tb|testbench/core_debug_csr_violation_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_debug_halt_tb|testbench/core_debug_halt_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
+tb_core_c_illegal_trap_tb|testbench/core_c_illegal_trap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_csr_readonly_trap_tb|testbench/core_csr_readonly_trap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_debug_csr_violation_tb|testbench/core_debug_csr_violation_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_debug_halt_tb|testbench/core_debug_halt_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 tb_core_ebreak_trap_tb|testbench/core_ebreak_trap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_interrupt_tb|testbench/core_interrupt_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
+tb_core_interrupt_tb|testbench/core_interrupt_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 tb_core_isa_coverage_gap_tb|testbench/core_isa_coverage_gap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
 tb_core_m_ext_tb|testbench/core_m_ext_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
 tb_core_m_w_edgecases_tb|testbench/core_m_w_edgecases_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
 tb_core_misaligned_trap_tb|testbench/core_misaligned_trap_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_priv_tb|testbench/core_priv_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/pc_trigger_sample_monitor.sv|design|ref,pipe|pass|
-tb_core_priv_u_ecall_tb|testbench/core_priv_u_ecall_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/pc_trigger_sample_monitor.sv|design|ref,pipe|pass|
-tb_core_reservation_fault_tb|testbench/core_reservation_fault_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sfence_vma_priv_tb|testbench/core_sfence_vma_priv_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sv39_fetch_tb|testbench/core_sv39_fetch_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sv39_mem_tb|testbench/core_sv39_mem_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sv39_tlb_tb|testbench/core_sv39_tlb_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sv39_cache_tb|testbench/core_sv39_cache_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass|
-tb_core_sv39_random_tb|testbench/core_sv39_random_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|900
+tb_core_priv_tb|testbench/core_priv_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/pc_trigger_sample_monitor.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_priv_u_ecall_tb|testbench/core_priv_u_ecall_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/pc_trigger_sample_monitor.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_reservation_fault_tb|testbench/core_reservation_fault_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_sfence_vma_priv_tb|testbench/core_sfence_vma_priv_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_sv39_fetch_tb|testbench/core_sv39_fetch_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_sv39_mem_tb|testbench/core_sv39_mem_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_sv39_tlb_tb|testbench/core_sv39_tlb_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_sv39_cache_tb|testbench/core_sv39_cache_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_sv39_random_tb|testbench/core_sv39_random_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|1800|-DQV_PIPE_COMMIT_W=1
 tb_core_sv39_realfw_tb|testbench/core_sv39_realfw_tb.sv||design|ref,pipe|pass|
-tb_core_sv39_irq_tb|testbench/core_sv39_irq_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
+tb_core_sv39_irq_tb|testbench/core_sv39_irq_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 tb_core_sv39_spec_tb|testbench/core_sv39_spec_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_sv39_cpi_tb|testbench/core_sv39_cpi_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
+tb_core_sv39_cpi_tb|testbench/core_sv39_cpi_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 tb_core_sv39_pma_walk_tb|testbench/core_sv39_pma_walk_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
-tb_core_zicsr_tb|testbench/core_zicsr_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/pc_trigger_sample_monitor.sv|design|ref,pipe|pass|
+tb_core_zicsr_tb|testbench/core_zicsr_tb.sv|testbench/core_wb4_sram_harness.sv,testbench/pc_trigger_sample_monitor.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 
 # === testbench/*_tb.sv (core_cache_harness) ===
 tb_core_a_ext_cache_tb|testbench/core_a_ext_cache_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass|
 tb_core_bus_fault_cache_tb|testbench/core_bus_fault_cache_tb.sv|testbench/core_cache_harness.sv,testbench/state_reached_monitor.sv|design|ref,pipe|pass|
 tb_core_c_ext_cache_tb|testbench/core_c_ext_cache_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass|
 tb_core_fence_i_tb|testbench/core_fence_i_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass|
-tb_core_interrupt_icache_miss_tb|testbench/core_interrupt_icache_miss_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass|
+tb_core_interrupt_icache_miss_tb|testbench/core_interrupt_icache_miss_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 tb_core_m_ext_cache_tb|testbench/core_m_ext_cache_tb.sv|testbench/core_cache_harness.sv|design|ref,pipe|pass|
 
 tb_core_pmp_tb|testbench/core_pmp_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
@@ -124,49 +144,127 @@ tb_core_zicntr_tb|testbench/core_zicntr_tb.sv|testbench/core_wb4_sram_harness.sv
 
 # === special harnesses ===
 tb_core_amo_write_fault_tb|testbench/core_amo_write_fault_tb.sv|testbench/core_amo_write_fault_harness.sv|design|ref,pipe|pass|
-tb_dm_tb|testbench/dm_tb.sv|testbench/dm_core_harness.sv|design|ref,pipe|pass|
-tb_core_trigger_tb|testbench/core_trigger_tb.sv|testbench/dm_core_harness.sv|design|ref,pipe|pass|
+tb_dm_tb|testbench/dm_tb.sv|testbench/dm_core_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
+tb_core_trigger_tb|testbench/core_trigger_tb.sv|testbench/dm_core_harness.sv|design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
 
 # === design/pipe/*_tb.sv (modules of the pipelined core) ===
 # Module-level tests; the pipe file list compiles every module they use.
 pipe_fetch_tb|design/pipe/qv_fetch_tb.sv||design|pipe|pass|
+pipe_fetch16_tb|design/pipe/qv_fetch_tb.sv||design|pipe|pass||-Pqv_fetch_tb.FETCH16=1
 pipe_fetch_xl_tb|design/pipe/qv_fetch_xl_tb.sv||design|pipe|pass|
 pipe_fetch_stream_tb|design/pipe/qv_fetch_stream_tb.sv||design|pipe|pass|
 pipe_fetch_xl_reuse_tb|design/pipe/qv_fetch_xl_tb.sv||design|pipe|pass||-Pqv_fetch_xl_tb.REUSE=1
 pipe_fetch_stream_reuse_tb|design/pipe/qv_fetch_stream_tb.sv||design|pipe|pass||-Pqv_fetch_stream_tb.REUSE=1
+pipe_fetch16_stream_tb|design/pipe/qv_fetch_stream_tb.sv||design|pipe|pass||-Pqv_fetch_stream_tb.FETCH16=1
+pipe_fetch16_stream_reuse_tb|design/pipe/qv_fetch_stream_tb.sv||design|pipe|pass||-Pqv_fetch_stream_tb.REUSE=1 -Pqv_fetch_stream_tb.FETCH16=1
 pipe_align_fifo_tb|design/pipe/qv_align_fifo_tb.sv||design|pipe|pass|600
 pipe_align_fifo_one_tb|design/pipe/qv_align_fifo_tb.sv||design|pipe|pass|600|-Pqv_align_fifo_tb.ONE_OK=1
+pipe_align_fifo_win_tb|design/pipe/qv_align_fifo_tb.sv||design|pipe|pass|600|-Pqv_align_fifo_tb.WIN=1
+pipe_align_fifo_win_one_tb|design/pipe/qv_align_fifo_tb.sv||design|pipe|pass|600|-Pqv_align_fifo_tb.ONE_OK=1 -Pqv_align_fifo_tb.WIN=1
 pipe_align_hint_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600
 pipe_align_hint_one_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600|-Pqv_align_hint_tb.ONE_OK=1
+pipe_align_hint_win_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600|-Pqv_align_hint_tb.WIN=1
+pipe_align_hint_win_one_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600|-Pqv_align_hint_tb.ONE_OK=1 -Pqv_align_hint_tb.WIN=1
+pipe_align_hint_w3_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600|-Pqv_align_hint_tb.WIN=1 -Pqv_align_hint_tb.THREE=1
+pipe_align_hint_w3_one_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600|-Pqv_align_hint_tb.ONE_OK=1 -Pqv_align_hint_tb.WIN=1 -Pqv_align_hint_tb.THREE=1
+pipe_align_hint_w3c_tb|design/pipe/qv_align_hint_tb.sv||design|pipe|pass|600|-Pqv_align_hint_tb.ONE_OK=1 -Pqv_align_hint_tb.WIN=1 -Pqv_align_hint_tb.THREE=1 -Pqv_align_hint_tb.ONE_COND=1
 pipe_btb_tb|design/pipe/qv_btb_tb.sv||design|pipe|pass|
+pipe_btb_ctr_tb|design/pipe/qv_btb_tb.sv||design|pipe|pass||-Pqv_btb_tb.CTR=1
 pipe_ras_tb|design/pipe/qv_ras_tb.sv||design|pipe|pass|
+pipe_ras_tb_r1|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=1
+pipe_ras_tb_r2|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=2
+pipe_ras_tb_o3|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.OPS3=1
+pipe_ras_tb_r1_o3|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=1 -Pqv_ras_tb.OPS3=1
+pipe_ras_tb_r2_o3|design/pipe/qv_ras_tb.sv||design|pipe|pass||-Pqv_ras_tb.REPAIR=2 -Pqv_ras_tb.OPS3=1
 pipe_bht_tb|design/pipe/qv_bht_tb.sv||design|pipe|pass|
+pipe_gshare_tb|design/pipe/qv_gshare_tb.sv||design|pipe|pass|
+pipe_gshare_small_tb|design/pipe/qv_gshare_tb.sv||design|pipe|pass||-Pqv_gshare_tb.H=3 -Pqv_gshare_tb.BITS=3
 pipe_decode_tb|design/pipe/qv_decode_tb.sv||design|pipe|pass|
 pipe_decode_noser_tb|design/pipe/qv_decode_tb.sv||design|pipe|pass||-Pqv_decode_tb.CSR_NOSER=1
 pipe_decode_fp_tb|design/pipe/qv_decode_tb.sv||design|pipe|pass||-Pqv_decode_tb.FPU_EN=1
 pipe_decode_zicntr_tb|design/pipe/qv_decode_tb.sv||design|pipe|pass||-Pqv_decode_tb.ZICNTR_EN=1
-pipe_pmp_tb|design/pipe/qv_pmp_tb.sv||design|pipe|pass||
+pipe_decode2_tb_iq4|design/pipe/qv_decode2_tb.sv||design|pipe|pass|900|
+pipe_decode2_tb_iq8|design/pipe/qv_decode2_tb.sv||design|pipe|pass|900|-Pqv_decode2_tb.IQ_DEPTH=8 -Pqv_decode2_tb.SEED=2
+pipe_decode2_tb_iq2|design/pipe/qv_decode2_tb.sv||design|pipe|pass|900|-Pqv_decode2_tb.IQ_DEPTH=2 -Pqv_decode2_tb.SEED=3
+pipe_decode2_tb_s3_iq4|design/pipe/qv_decode2_tb.sv||design|pipe|pass|900|-Pqv_decode2_tb.SLOTS=3 -Pqv_decode2_tb.SEED=4
+pipe_decode2_tb_s3_iq8|design/pipe/qv_decode2_tb.sv||design|pipe|pass|900|-Pqv_decode2_tb.SLOTS=3 -Pqv_decode2_tb.IQ_DEPTH=8 -Pqv_decode2_tb.SEED=5
+pipe_decode2_tb_s3_iq2|design/pipe/qv_decode2_tb.sv||design|pipe|pass|900|-Pqv_decode2_tb.SLOTS=3 -Pqv_decode2_tb.IQ_DEPTH=2 -Pqv_decode2_tb.SEED=6
+pipe_pmp_tb|design/pipe/qv_pmp_tb.sv||design|pipe|pass|600|
 pipe_pte_tb|design/pipe/qv_pte_tb.sv||design|pipe|pass|
 pipe_tlb_tb|design/pipe/qv_tlb_tb.sv||design|pipe|pass|
 pipe_ptw_window_tb|design/pipe/qv_ptw_tb.sv||design|pipe|pass||-Pqv_ptw_tb.WINDOW=1
 pipe_ptw_tb|design/pipe/qv_ptw_tb.sv||design|pipe|pass|
-pipe_xlate_tb|design/pipe/qv_xlate_tb.sv||design|pipe|pass||
+pipe_xlate_tb|design/pipe/qv_xlate_tb.sv||design|pipe|pass|600|
 pipe_exu_bru_tb|design/pipe/qv_exu_bru_tb.sv||design|pipe|pass|
 pipe_exu_div_tb|design/pipe/qv_exu_div_tb.sv||design|pipe|pass|
 pipe_fpu_vec_tb|design/pipe/qv_fpu_vec_tb.sv||design|pipe|pass|
 pipe_fp_dec_tb|design/pipe/qv_fp_dec_tb.sv||design|pipe|pass|
 pipe_exu_fpu_tb|design/pipe/qv_exu_fpu_tb.sv||design|pipe|pass|
 pipe_commit_tb|design/pipe/qv_commit_tb.sv||design|pipe|pass|
+pipe_commit_pair_tb|design/pipe/qv_commit_pair_tb.sv||design|pipe|pass|
 pipe_dbg_tb|design/pipe/qv_dbg_tb.sv||design|pipe|pass|
 pipe_lsu_tb|design/pipe/qv_lsu_tb.sv||design|pipe|pass|
 pipe_lsu_xl_tb|design/pipe/qv_lsu_xl_tb.sv||design|pipe|pass|
 pipe_lsu_xl_probe_tb|design/pipe/qv_lsu_xl_tb.sv||design|pipe|pass||-Pqv_lsu_xl_tb.PROBE=1
 pipe_lsu_sb_tb|design/pipe/qv_lsu_sb_tb.sv||design|pipe|pass|
+pipe_lsu_sb_rob4_tb|design/pipe/qv_lsu_sb_tb.sv||design|pipe|pass||-Pqv_lsu_sb_tb.ROB=4
 pipe_sb_tb|design/pipe/qv_sb_tb.sv||design|pipe|pass|
+pipe_sb_tb_yr1|design/pipe/qv_sb_tb.sv||design|pipe|pass||-Pqv_sb_tb.YIELD_READY=1
+pipe_sb_tb_pipe|design/pipe/qv_sb_tb.sv||design|pipe|pass||-Pqv_sb_tb.PIPE=1
+pipe_sb_tb_yr1_pipe|design/pipe/qv_sb_tb.sv||design|pipe|pass||-Pqv_sb_tb.YIELD_READY=1 -Pqv_sb_tb.PIPE=1
+pipe_dc_tb|design/pipe/qv_dc_tb.sv||design|pipe|pass|
+pipe_dc_small_tb|design/pipe/qv_dc_tb.sv||design|pipe|pass||-Pqv_dc_tb.LINES=2 -Pqv_dc_tb.WORDS=2 -Pqv_dc_tb.WAIT_MAX=0
 pipe_commit_sb_tb|design/pipe/qv_commit_sb_tb.sv||design|pipe|pass|
+pipe_lsq_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass|
+pipe_lsq_opw_tb_d4|design/pipe/qv_lsq_opw_tb.sv||design|pipe|pass|900|
+pipe_lsq_opw_tb_d2_b0|design/pipe/qv_lsq_opw_tb.sv||design|pipe|pass|900|-Pqv_lsq_opw_tb.DEPTH=2 -Pqv_lsq_opw_tb.BYPASS_EN=0 -Pqv_lsq_opw_tb.LSU_BYPASS=0 -Pqv_lsq_opw_tb.SEED=2
+pipe_lsq_opw_tb_d8_l0|design/pipe/qv_lsq_opw_tb.sv||design|pipe|pass|900|-Pqv_lsq_opw_tb.DEPTH=8 -Pqv_lsq_opw_tb.LSU_BYPASS=0 -Pqv_lsq_opw_tb.SEED=3
+pipe_lsq_d2_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-Pqv_lsq_tb.DEPTH=2
+pipe_lsq_prexl_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-Pqv_lsq_tb.PRE_XL=1
+pipe_lsq_prexl_fwd_tb|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-Pqv_lsq_tb.PRE_XL=1 -Pqv_lsq_tb.XL_FWD=1
+pipe_lsq2_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass|
+pipe_lsq2_opw_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.OPW=1
+pipe_lsq2_xl_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.PRE_XL=1 -Pqv_lsq2_tb.XL_FWD=1
+pipe_lsq2_opw_xl_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.OPW=1 -Pqv_lsq2_tb.PRE_XL=1 -Pqv_lsq2_tb.XL_FWD=1
+pipe_lsq2_d2_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.DEPTH=2 -Pqv_lsq2_tb.OPW=1
+pipe_lsq2_d8_tb|design/pipe/qv_lsq2_tb.sv||design|pipe|pass||-Pqv_lsq2_tb.DEPTH=8 -Pqv_lsq2_tb.OPW=1
+pipe_issue_wbl_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass|
+pipe_issue_wbl_off_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass||-Pqv_issue_wbl_tb.LSU_BYPASS=0
+pipe_issue_wbl_b0_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass||-Pqv_issue_wbl_tb.BYPASS_EN=0
+pipe_issue_wbl_rs2_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass||-Pqv_issue_wbl_tb.RS_DEPTH=2
+pipe_issue_wbl_rs2_off_tb|design/pipe/qv_issue_wbl_tb.sv||design|pipe|pass||-Pqv_issue_wbl_tb.RS_DEPTH=2 -Pqv_issue_wbl_tb.LSU_BYPASS=0
+pipe_lsu_early_tb|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass|
+pipe_lsu_early_ld_tb|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass||-Pqv_lsu_early_tb.EARLY_ST=0
+pipe_lsu_handoff_tb|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass||-Pqv_lsu_early_tb.HANDOFF=1
+pipe_lsu_early_nosb_tb|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass||-Pqv_lsu_early_tb.SB_EN=0
+pipe_lsu_dc_tb|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass|
+pipe_lsu_dc_hand0_tb|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass||-Pqv_lsu_dc_tb.HANDOFF=0
+pipe_fifo_tb_d8|design/pipe/qv_fifo_tb.sv||design|pipe|pass||
+pipe_fifo_tb_d4|design/pipe/qv_fifo_tb.sv||design|pipe|pass||-Pqv_fifo_tb.DEPTH=4 -Pqv_fifo_tb.SEED=2
+pipe_fifo_tb_d2|design/pipe/qv_fifo_tb.sv||design|pipe|pass||-Pqv_fifo_tb.DEPTH=2 -Pqv_fifo_tb.SEED=3
 pipe_rob_tb_d8|design/pipe/qv_rob_tb.sv||design|pipe|pass||-Pqv_rob_tb.ROB_DEPTH=8
 pipe_rob_tb_d4|design/pipe/qv_rob_tb.sv||design|pipe|pass||-Pqv_rob_tb.ROB_DEPTH=4
 pipe_rob_tb_d2|design/pipe/qv_rob_tb.sv||design|pipe|pass||-Pqv_rob_tb.ROB_DEPTH=2
+pipe_rebuild_tb|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-Pqv_rebuild_tb.ROB_DEPTH=8
+pipe_rebuild_tb_d4|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-Pqv_rebuild_tb.ROB_DEPTH=4 -Pqv_rebuild_tb.SEED=2
+pipe_rebuild_tb_d2|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-Pqv_rebuild_tb.ROB_DEPTH=2 -Pqv_rebuild_tb.SEED=3
+pipe_rebuild_tb_nolate|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-Pqv_rebuild_tb.CSR_LATE=0 -Pqv_rebuild_tb.SEED=4
+pipe_rs_tb_d4|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|
+pipe_rs_tb_d2_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.SEED=2
+pipe_rs_tb_d8_l0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.SEED=3
+pipe_rs_tb_d1|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=1 -Pqv_rs_tb.SEED=4
+pipe_rs_tb_d4_p2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.SEED=5
+pipe_rs_tb_d2_b0_p2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.SEED=6
+pipe_rs_tb_d8_l0_p2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.SEED=7
+pipe_rs_tb_d4_a2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=8
+pipe_rs_tb_d8_a2_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=9
+pipe_rs_tb_d2_a2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=10
+pipe_rs_tb_d4_p3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=11
+pipe_rs_tb_d8_p3_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=12
+pipe_rs_tb_d2_p3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=2 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.SEED=13
+pipe_rs_tb_d4_a3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=3 -Pqv_rs_tb.SEED=31
+pipe_rs_tb_d8_a3_b0|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.BYPASS_EN=0 -Pqv_rs_tb.LSU_BYPASS=0 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=3 -Pqv_rs_tb.SEED=32
+pipe_rs_tb_d3_a3|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-Pqv_rs_tb.DEPTH=3 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.PUSH3=1 -Pqv_rs_tb.ALU_PORTS=3 -Pqv_rs_tb.SEED=33
 pipe_backend_tb_b1s0r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b0s0r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b1s0r8_csr|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.CSR_LATE=1
@@ -174,3 +272,73 @@ pipe_backend_tb_b0s0r4_csr|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_
 pipe_backend_tb_b1s1r8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=1 -Pqv_backend_tb.ROB_DEPTH=8
 pipe_backend_tb_b1s0r4|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=4
 pipe_backend_tb_b0s0r4|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=4
+pipe_backend_tb_b1s0r8_rs4|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.RS_DEPTH=4
+pipe_backend_tb_b0s0r8_rs4|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.RS_DEPTH=4
+pipe_backend_tb_b1s0r8_csr_rs4|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.CSR_LATE=1 -Pqv_backend_tb.RS_DEPTH=4
+pipe_backend_tb_b0s0r4_csr_rs2|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=4 -Pqv_backend_tb.CSR_LATE=1 -Pqv_backend_tb.RS_DEPTH=2
+pipe_backend_tb_b1s1r8_rs4|design/pipe/qv_backend_tb.sv||design|pipe|pass||-Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=1 -Pqv_backend_tb.ROB_DEPTH=8 -Pqv_backend_tb.RS_DEPTH=4
+pipe_dispatch2_tb_b1r8rs4|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||
+pipe_dispatch2_tb_b0r8rs4|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.SEED=2
+pipe_dispatch2_tb_b1r8rs4_c2_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=3
+pipe_dispatch2_tb_b0r4rs2_c2_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.ROB_DEPTH=4 -Pqv_dispatch2_tb.RS_DEPTH=2 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=4
+pipe_dispatch2_tb_r2rs1|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ROB_DEPTH=2 -Pqv_dispatch2_tb.RS_DEPTH=1 -Pqv_dispatch2_tb.SEED=5
+pipe_dispatch2_tb_rs0_c2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.RS_DEPTH=0 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.SEED=6
+pipe_dispatch2_tb_rs8_c2_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=7
+pipe_dispatch2_tb_a2_c2_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=8
+pipe_dispatch2_tb_a2_rs0_c2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.RS_DEPTH=0 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.SEED=9
+pipe_dispatch2_tb_a2_b0r4rs2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.ROB_DEPTH=4 -Pqv_dispatch2_tb.RS_DEPTH=2 -Pqv_dispatch2_tb.SEED=10
+pipe_dispatch2_tb_a2_c3_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=11
+pipe_dispatch2_tb_a2_c3_b0r4rs2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.ROB_DEPTH=4 -Pqv_dispatch2_tb.RS_DEPTH=2 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=12
+pipe_dispatch2_tb_a2_rs8_c3|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=13
+pipe_dispatch2_tb_r2rs1_c3|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ROB_DEPTH=2 -Pqv_dispatch2_tb.RS_DEPTH=1 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=14
+pipe_dispatch2_tb_a2_d3_c3_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=15
+pipe_dispatch2_tb_a2_d3_c3_rs8|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=16
+pipe_dispatch2_tb_a2_d3_c3_b0r4rs2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.ROB_DEPTH=4 -Pqv_dispatch2_tb.RS_DEPTH=2 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=17
+pipe_dispatch2_tb_d3_c2_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=18
+pipe_dispatch2_tb_d3_rs0|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.RS_DEPTH=0 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=19
+pipe_dispatch2_tb_d3_r2rs1|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ROB_DEPTH=2 -Pqv_dispatch2_tb.RS_DEPTH=1 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=20
+pipe_dispatch2_tb_a3_d3_c3_csr|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=35
+pipe_dispatch2_tb_a3_d3_c3_rs8|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=36
+pipe_dispatch2_tb_a3_d3_c3_b0r4rs2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.BYPASS_EN=0 -Pqv_dispatch2_tb.ROB_DEPTH=4 -Pqv_dispatch2_tb.RS_DEPTH=2 -Pqv_dispatch2_tb.DISPATCH_W=3 -Pqv_dispatch2_tb.COMMIT_W=3 -Pqv_dispatch2_tb.SEED=37
+pipe_dispatch2_tb_a3_d2|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-Pqv_dispatch2_tb.ALU_PORTS=3 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=38
+
+# (O7) the window at a larger package (QV_ROB_MAX: 6- and 7-bit tags): the ROB and its rebuild at 32 and 64 entries
+# (DEEP: kills of a full ROB, with many survivors, of many entries must occur), a ROB smaller than the package, the
+# station at 8, the queue at 16 and 32, the units' kills, and the core rows at a 32-entry ROB
+pipe_rob_tb_p32_d32|design/pipe/qv_rob_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_rob_tb.ROB_DEPTH=32
+pipe_rob_tb_p32_d16|design/pipe/qv_rob_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_rob_tb.ROB_DEPTH=16
+pipe_rob_tb_p32_d8|design/pipe/qv_rob_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_rob_tb.ROB_DEPTH=8
+pipe_rob_tb_p64_d64|design/pipe/qv_rob_tb.sv||design|pipe|pass||-DQV_ROB_MAX=64 -Pqv_rob_tb.ROB_DEPTH=64
+pipe_rebuild_tb_p32_d32|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_rebuild_tb.ROB_DEPTH=32 -Pqv_rebuild_tb.KILL_1IN=64 -Pqv_rebuild_tb.DEEP=1 -Pqv_rebuild_tb.CYCLES=40000 -Pqv_rebuild_tb.SEED=11
+pipe_rebuild_tb_p32_d16|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_rebuild_tb.ROB_DEPTH=16 -Pqv_rebuild_tb.KILL_1IN=32 -Pqv_rebuild_tb.DEEP=1 -Pqv_rebuild_tb.CYCLES=40000 -Pqv_rebuild_tb.SEED=12
+pipe_rebuild_tb_p32_d8|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_rebuild_tb.ROB_DEPTH=8 -Pqv_rebuild_tb.SEED=13
+pipe_rebuild_tb_p64_d64|design/pipe/qv_rebuild_tb.sv||design|pipe|pass||-DQV_ROB_MAX=64 -Pqv_rebuild_tb.ROB_DEPTH=64 -Pqv_rebuild_tb.KILL_1IN=128 -Pqv_rebuild_tb.DEEP=1 -Pqv_rebuild_tb.CYCLES=60000 -Pqv_rebuild_tb.SEED=14
+pipe_backend_tb_p32_r32_rs8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=32 -Pqv_backend_tb.RS_DEPTH=8
+pipe_backend_tb_p32_r32_csr|design/pipe/qv_backend_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_backend_tb.BYPASS_EN=0 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=32 -Pqv_backend_tb.CSR_LATE=1 -Pqv_backend_tb.RS_DEPTH=8
+pipe_backend_tb_p64_r64_rs8|design/pipe/qv_backend_tb.sv||design|pipe|pass||-DQV_ROB_MAX=64 -Pqv_backend_tb.BYPASS_EN=1 -Pqv_backend_tb.SERIALIZE=0 -Pqv_backend_tb.ROB_DEPTH=64 -Pqv_backend_tb.RS_DEPTH=8
+pipe_dispatch2_tb_p32_r32rs8|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_dispatch2_tb.ROB_DEPTH=32 -Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.ALU_PORTS=2 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=21
+pipe_dispatch2_tb_p32_r16rs8|design/pipe/qv_dispatch2_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_dispatch2_tb.ROB_DEPTH=16 -Pqv_dispatch2_tb.RS_DEPTH=8 -Pqv_dispatch2_tb.COMMIT_W=2 -Pqv_dispatch2_tb.CSR_LATE=1 -Pqv_dispatch2_tb.SEED=22
+pipe_rs_tb_p32_d8_a2|design/pipe/qv_rs_tb.sv||design|pipe|pass|900|-DQV_ROB_MAX=32 -Pqv_rs_tb.DEPTH=8 -Pqv_rs_tb.PUSH2=1 -Pqv_rs_tb.ALU_PORTS=2 -Pqv_rs_tb.SEED=23
+pipe_lsq_tb_p32_d16|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_lsq_tb.DEPTH=16
+pipe_lsq_tb_p32_d16_xl|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_lsq_tb.DEPTH=16 -Pqv_lsq_tb.PRE_XL=1 -Pqv_lsq_tb.XL_FWD=1
+pipe_lsq_tb_p64_d32|design/pipe/qv_lsq_tb.sv||design|pipe|pass||-DQV_ROB_MAX=64 -Pqv_lsq_tb.DEPTH=32
+pipe_exu_bru_tb_p32|design/pipe/qv_exu_bru_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+pipe_exu_div_tb_p32|design/pipe/qv_exu_div_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+pipe_exu_fpu_tb_p32|design/pipe/qv_exu_fpu_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+pipe_commit_pair_tb_p32|design/pipe/qv_commit_pair_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+pipe_lsu_tb_p32|design/pipe/qv_lsu_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+pipe_lsu_sb_tb_p32|design/pipe/qv_lsu_sb_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+pipe_lsu_sb_rob8_tb_p32|design/pipe/qv_lsu_sb_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_lsu_sb_tb.ROB=8
+pipe_lsu_early_tb_p32|design/pipe/qv_lsu_early_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32 -Pqv_lsu_early_tb.HANDOFF=1
+pipe_lsu_dc_tb_p32|design/pipe/qv_lsu_dc_tb.sv||design|pipe|pass||-DQV_ROB_MAX=32
+tb_core_lsq_tb_r32|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
+tb_core_lsq_dc_tb_r32|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
+tb_core_dc_tb_r32|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8 -DQV_PIPE_LSQ_DEPTH=16
+tb_core_sb_tb_m1|testbench/core_sb_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_lsq_tb_m1|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=0 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_lsq_dc_tb_m1|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_lsq_dc_tb_m1_q2|testbench/core_lsq_tb.sv||design|pipe|pass||-DQV_PIPE_COMMIT_W=1 -DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0 -DQV_PIPE_LSQ_DEPTH=2
+tb_core_dc_tb_m1|testbench/core_dc_tb.sv||design|pipe|pass||-DQV_PIPE_DCACHE=1 -DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_soc_sb_halt_sba_tb_m1|testbench/soc_sb_halt_sba_tb.sv||design|pipe|pass|600|-DQV_PIPE_MEM_ENGINES=1 -DQV_PIPE_SB_PIPE=0
+tb_core_m_ext_tb_r32|testbench/core_m_ext_tb.sv|testbench/core_wb4_sram_harness.sv|design|pipe|pass||-DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8
+tb_core_m_ext_cache_tb_r32|testbench/core_m_ext_cache_tb.sv|testbench/core_cache_harness.sv|design|pipe|pass||-DQV_ROB_MAX=32 -DQV_PIPE_RS_DEPTH=8

@@ -1,0 +1,27 @@
+# qv_commit's commit group at three commits (commit_props.sv): k-induction proof, bmc, covers.
+# Run with run.sh, or: sby -f commit.sby
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+bmc: mode bmc
+bmc: depth 6
+cover: mode cover
+cover: depth 4
+
+[engines]
+smtbmc boolector
+
+[script]
+plugin -i /home/potato/yosys-slang-src/build/slang.so
+read_slang --single-unit -D QV_ROB_MAX=8 qv_pkg.sv qv_commit.sv commit_props.sv --top commit_props
+prep -top commit_props
+
+[files]
+../../../design/pipe/qv_pkg.sv
+../../../design/pipe/qv_commit.sv
+commit_props.sv

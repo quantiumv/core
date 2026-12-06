@@ -1,0 +1,30 @@
+{
+ "dut": "design/pipe/qv_sb.sv",
+ "tb": "design/pipe/qv_sb_tb.sv",
+ "files": [
+  "design/pipe/qv_sb.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "the second match port compares the first's address",
+   "old": "if (v_q[i] && addr_q[i] == i_match_addr1) o_match1 = 1'b1;",
+   "new": "if (v_q[i] && addr_q[i] == i_match_addr) o_match1 = 1'b1;"
+  },
+  {
+   "name": "the second match port ignores valid",
+   "old": "if (v_q[i] && addr_q[i] == i_match_addr1) o_match1 = 1'b1;",
+   "new": "if (addr_q[i] == i_match_addr1) o_match1 = 1'b1;"
+  }
+ ]
+}

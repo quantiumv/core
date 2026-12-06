@@ -207,6 +207,13 @@ class Program:
     def reg(self):
         return self.rng.choice(FREE_POOL)
 
+    def reg_except(self, *excl: int):
+        """A random register from the pool that is none of excl (drawn again until it is not)."""
+        r = self.reg()
+        while r in excl:
+            r = self.reg()
+        return r
+
     def reg_biased(self, recent: list[int]):
         """--dep-bias: with probability args.dep_bias, reuse one of the
         last K destination registers instead of a fresh random pick --
@@ -357,6 +364,22 @@ def emit_m_ext(p: Program, recent: list[int]):
     del recent[:-8]
 
 
+def _scratch_csr(p: Program) -> str:
+    """A CSR the body may read and write freely: the scratch register of its trap level, or, with interrupts on, that
+    level's tval (the interrupt handlers keep their save-area pointers in the scratch registers)."""
+    if p.irq:
+        return "stval" if p.args.priv == "msu" else "mtval"
+    return "sscratch" if p.args.priv == "msu" else "mscratch"
+
+
+def _to_sandbox(p: Program, dst: int, src: int):
+    """dst = an aligned sandbox address made from src's value (and with a mask, then + x27)."""
+    mreg = p.reg_except(dst, src)
+    p.li(mreg, (SANDBOX_SIZE - 1) & ~7)
+    p.e(f"    and     x{dst}, x{src}, x{mreg}")
+    p.e(f"    add     x{dst}, x{dst}, x27")
+
+
 def _sandbox_addr(p: Program, reg: int, misaligned=False, width=8):
     """Load a real, in-sandbox address into `reg`, either via
     base+imm (x27 + a small offset) or and/add-masked from a computed
@@ -444,10 +467,7 @@ def emit_mem_pair(p: Program, recent: list[int]):
     p.e(f"    addi    x{base}, x27, {8 + p.rng.randrange(0, window, 8)}")
 
     def other():
-        r = p.reg()
-        while r == base:
-            r = p.reg()
-        return r
+        return p.reg_except(base)
 
     def mem_op(store: bool):
         mnem, width = p.rng.choice(_STORES if store else _LOADS)
@@ -485,9 +505,854 @@ def emit_mem_pair(p: Program, recent: list[int]):
         p.e(f"    sb      x{other()}, 0(x{m})")
         p.li(m, 0x0400F018)
         rd = other()
-        p.e(f"    lbu     x{rd}, 0(x{m})")
+        if p.args.no_dev_read:
+            # the value the LSR always reads, in an instruction of the same size: the program is otherwise the same
+            p.e(f"    addi    x{rd}, x0, 0x60")
+        else:
+            p.e(f"    lbu     x{rd}, 0(x{m})")
         recent.append(rd)
     mem_op(False)
+    del recent[:-8]
+
+
+def emit_mem2(p: Program, recent: list[int]):
+    """--mem2: what two memory engines (W3c) have to get right. Memory ops back to back, so a dispatch pair holds two
+    and both engines run at once: two streams on different dwords, lines or pages; two accesses to the same, an
+    overlapping or a neighbouring dword (the older must go first); an older access that is misaligned, faults, hits
+    nothing or reaches a device, ahead of a younger one that could go early (it may pass only a plain access to
+    another dword); an address or store data from the load just before; store data from a divide."""
+    a = p.reg()
+    b = p.reg_except(a)
+
+    def other():
+        return p.reg_except(a, b)
+    p.e(f"    addi    x{a}, x27, {p.rng.randrange(0, 0x800, 8)}")
+    p.li(b, p.rng.choice([8, 16, 32, 0x40, 0x400, 0x1000, 0x1008, 0x2000]))   # another dword, line or page
+    p.e(f"    add     x{b}, x{b}, x{a}")
+
+    def ld(base, off=None):
+        mnem, width = p.rng.choice(_LOADS)
+        if off is None:
+            off = p.rng.randrange(0, 16, width)
+        rd = other()
+        p.e(f"    {mnem:<7} x{rd}, {off}(x{base})")
+        recent.append(rd)
+        return rd
+
+    def st(base, off=None, rs=None):
+        mnem, width = p.rng.choice(_STORES)
+        if off is None:
+            off = p.rng.randrange(0, 16, width)
+        p.e(f"    {mnem:<7} x{p.reg_biased(recent) if rs is None else rs}, {off}(x{base})")
+
+    def slow():
+        """an access that is not plain: the younger one beside it must wait for it"""
+        r = p.rng.random()
+        m = other()
+        if r < 0.30:
+            mnem, width = p.rng.choice(_LOADS[:3])            # misaligned: a trap
+            p.e(f"    {mnem:<7} x{other()}, {1 + p.rng.randrange(0, 8, width)}(x{a})")
+        elif r < 0.50:
+            p.e(f"    addi    x{m}, x26, {sign12(p.rng.randrange(0, 0x1000, 8))}")
+            p.e(f"    ld      x{other()}, 0(x{m})")
+        elif r < 0.65:
+            p.li(m, FAR_BASE + p.rng.randrange(0, 0x1000, 8))  # nothing is there
+            st(m, 0)
+        elif r < 0.85 and not p.args.sv39 and not p.args.no_dev_read:
+            p.li(m, 0x0400F018)                                # a device read
+            p.e(f"    lbu     x{other()}, 0(x{m})")
+        elif "a" in p.args.isa:
+            p.e(f"    amoor.d x{other()}, x0, (x{a})")
+        else:
+            ld(a)
+
+    for _ in range(p.rng.randint(3, 7)):
+        r = p.rng.random()
+        if r < 0.22:
+            ld(a); ld(b)                                       # two streams
+        elif r < 0.34:
+            st(a); st(b)
+        elif r < 0.50:
+            off = p.rng.randrange(0, 16, 8)                    # the same dword, a store and a load in either order
+            if p.rng.random() < 0.6:
+                st(a, off + p.rng.randrange(0, 8, 4)); ld(a, off)
+            else:
+                ld(a, off); st(a, off + p.rng.randrange(0, 8, 2))
+        elif r < 0.58:
+            off = p.rng.randrange(0, 16, 8)
+            ld(a, off); ld(a, off + p.rng.choice([0, 4, 8]))   # the same or the next dword
+        elif r < 0.72:
+            slow(); ld(b) if p.rng.random() < 0.7 else st(b)
+        elif r < 0.84:
+            rd = ld(a, p.rng.randrange(0, 16, 8))              # an address from the load just before
+            p.e(f"    andi    x{rd}, x{rd}, 0x3f8")
+            p.e(f"    add     x{rd}, x{rd}, x27")
+            ld(rd, 0); ld(b)
+        elif r < 0.92:
+            rd = ld(a)                                         # store data from the load just before
+            st(b, rs=rd); ld(b)
+        elif "m" in p.args.isa and not p.args.no_div:
+            q = other()
+            p.e(f"    div     x{q}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            off = p.rng.randrange(0, 16, 8)
+            st(a, off, rs=q)                                   # its data late: the loads behind it, same dword or not
+            ld(b); ld(a, off)
+        else:
+            ld(a); ld(b)
+    del recent[:-8]
+
+
+def emit_dc(p: Program, recent: list[int]):
+    """--dc: what a D$ inside the core (O5a) has to get right. Two lines of the sandbox 2 KiB apart (the same index in a
+    2 KiB direct-mapped D$; 4 or 6 KiB apart in a bigger one), and on them: every dword of a line just missed, a load
+    of the other line in between (it evicts the first, which then refills), stores to a held line and to an evicted
+    one (no allocate) with loads of the same dwords after them, sub-dword loads at every offset, and an atomic, an LR
+    and an SC on a held line (they write past the store buffer: their line must leave the D$)."""
+    a = p.reg()
+    b = p.reg_except(a)
+
+    def other():
+        return p.reg_except(a, b)
+    p.e(f"    addi    x{a}, x27, {p.rng.randrange(0, 0x800, 32)}")
+    p.e(f"    addi    x{b}, x{a}, 0x400")
+    for _ in range(2 * p.rng.randint(1, 3) - 1):
+        p.e(f"    addi    x{b}, x{b}, 0x400")                   # 2, 4 or 6 KiB on
+
+    def ld(base, off=None):
+        mnem, width = p.rng.choice(_LOADS)
+        if off is None:
+            off = p.rng.randrange(0, 32, width)
+        rd = other()
+        p.e(f"    {mnem:<7} x{rd}, {off}(x{base})")
+        recent.append(rd)
+
+    def st(base, off=None):
+        mnem, width = p.rng.choice(_STORES)
+        if off is None:
+            off = p.rng.randrange(0, 32, width)
+        p.e(f"    {mnem:<7} x{p.reg_biased(recent)}, {off}(x{base})")
+    for _ in range(p.rng.randint(3, 8)):
+        r = p.rng.random()
+        if r < 0.20:
+            for w in range(4):                                # every dword of the line
+                p.e(f"    ld      x{other()}, {8 * w}(x{a})")
+        elif r < 0.35:
+            ld(b)                                             # the other line: evicts, then a refills
+            ld(a)
+        elif r < 0.55:
+            off = p.rng.randrange(0, 32, 8)
+            st(a, off)                                        # a store to a held line, then its dword
+            ld(a, off)
+        elif r < 0.65:
+            off = p.rng.randrange(0, 32, 8)
+            st(b, off)                                        # to the other line: no allocate
+            ld(b, off)
+            ld(a)
+        elif r < 0.80:
+            ld(p.rng.choice((a, b)))
+        elif r < 0.90 and "a" in p.args.isa:
+            ld(a)
+            p.e(f"    amoadd.d x{other()}, x{p.reg_biased(recent)}, (x{a})")
+            ld(a)
+        elif "a" in p.args.isa:
+            ld(a)
+            rd = other()
+            p.e(f"    lr.d    x{rd}, (x{a})")
+            p.e(f"    sc.d    x{other()}, x{p.reg_biased(recent)}, (x{a})")
+            ld(a, 0)
+        else:
+            ld(a)
+    del recent[:-8]
+
+
+def emit_ooo(p: Program, recent: list[int]):
+    """--ooo: what out-of-order issue has to get right. A long-latency producer (a divide, a load, a CSR read whose rd
+    is made only at its commit), independent work that may go past it, then its consumers -- with, around it, the
+    hazards the producer table must keep: the producer's register written again in its shadow (WAW) or one of its
+    sources overwritten (WAR), an x0 destination, a branch on the long result (mispredicted while younger work ran),
+    two divides of which the younger is ready first (they must still go in order), a memory op whose address or data
+    comes from the long result, a CSR read feeding a load's address, and a short pointer chase."""
+    have_m = "m" in p.args.isa and not p.args.no_div
+    fresh = p.reg_except
+
+    long_rd = p.reg()
+    src_a = p.reg_biased(recent)
+    k = p.rng.random()
+    if have_m and k < 0.35:
+        op = p.rng.choice(["div", "divu", "rem", "remu", "divw", "remw", "divuw"])
+        p.e(f"    {op:<7} x{long_rd}, x{src_a}, x{p.reg_biased(recent)}")
+    elif k < 0.75:
+        addr = fresh(long_rd)
+        _sandbox_addr(p, addr, width=8)
+        p.e(f"    {p.rng.choice(['ld', 'lw', 'lwu']):<7} x{long_rd}, 0(x{addr})")
+    else:
+        csr = _scratch_csr(p)
+        p.e(f"    csrr    x{long_rd}, {csr}")                  # read only: its value is made at commit
+    # independent work that may go first
+    for _ in range(p.rng.randint(1, 4)):
+        rd = fresh(long_rd)
+        p.e(f"    {p.rng.choice(['add', 'xor', 'sub', 'or']):<7} x{rd}, x{fresh(long_rd)}, x{fresh(long_rd)}")
+        recent.append(rd)
+    r = p.rng.random()
+    if r < 0.15:
+        p.e(f"    addi    x{long_rd}, x{fresh(long_rd)}, {p.rng.randint(-2047, 2047)}")   # WAW in the shadow
+    elif r < 0.30 and src_a != long_rd:
+        p.e(f"    addi    x{src_a}, x{fresh(src_a)}, {p.rng.randint(-2047, 2047)}")       # WAR: a source rewritten
+    elif r < 0.38:
+        p.e(f"    add     x0, x{long_rd}, x{fresh(long_rd)}")                            # an x0 destination
+    # its consumers
+    c = p.rng.random()
+    if c < 0.25:
+        rd = fresh(long_rd)
+        p.e(f"    {p.rng.choice(['add', 'sub', 'and', 'sltu']):<7} x{rd}, x{long_rd}, x{p.reg_biased(recent)}")
+        recent.append(rd)
+    elif c < 0.42 and not p.loop_nesting:
+        lbl = p.reserve_label("fwd")                                                      # a branch on the long result
+        p.e(f"    {p.rng.choice(['beqz', 'bnez', 'bltz', 'bgez'])}    x{long_rd}, {lbl}")
+    elif c < 0.57 and have_m:
+        older, younger = fresh(long_rd), fresh(long_rd)
+        while younger == older:
+            younger = fresh(long_rd)
+        p.e(f"    div     x{older}, x{long_rd}, x{p.reg()}")        # waits for the long result
+        p.e(f"    divu    x{younger}, x{fresh(long_rd, older)}, x{fresh(long_rd, older)}")   # ready first, goes second
+        recent += [older, younger]
+    elif c < 0.72:
+        addr = fresh(long_rd)
+        _to_sandbox(p, addr, long_rd)                              # an address from the long result
+        if p.rng.random() < 0.5:
+            rd = fresh(addr)
+            p.e(f"    ld      x{rd}, 0(x{addr})")
+            recent.append(rd)
+        else:
+            p.e(f"    sd      x{fresh(addr)}, 0(x{addr})")
+    elif c < 0.84:
+        p.e(f"    {p.rng.choice(['sd', 'sw']):<7} x{long_rd}, {p.rng.randrange(0, 0x400, 8)}(x27)")   # its data
+    else:
+        a1, a2 = fresh(long_rd), fresh(long_rd)                   # a short pointer chase from the long result
+        _to_sandbox(p, a1, long_rd)
+        p.e(f"    ld      x{a2}, 0(x{a1})")
+        _to_sandbox(p, a1, a2)
+        p.e(f"    ld      x{a2}, 0(x{a1})")
+        recent.append(a2)
+    del recent[:-8]
+
+
+DEEP_MAX = 8          # --deep shapes per program: the code region (32 KiB below the handlers) is nearly full already
+
+
+def emit_deep(p: Program, recent: list[int]):
+    """--deep: what a big window (O7) has to get right. A long producer (a chain of divides, an FP divide or square
+    root moved to an integer register, a chain of loads, a CSR read made at its commit), then a run of independent
+    work behind it long enough to fill a 32-entry ROB and its station (one shape is mostly memory ops, to fill a
+    16-entry queue behind a store of the long result that cannot retire), with one register written again and again
+    across it (WAW over the whole window); then a branch on the long result over a second run, so a mispredict there
+    kills a long suffix and the rebuild keeps many survivors; then the late consumers."""
+    have_m = "m" in p.args.isa and not p.args.no_div
+    have_f = "f" in p.args.isa
+    p.deep_n = getattr(p, "deep_n", 0) + 1
+
+    fresh = p.reg_except
+
+    long_rd = p.reg()
+    k = p.rng.random()
+    if have_m and k < 0.35:
+        p.e(f"    {p.rng.choice(['div', 'divu', 'rem']):<7} x{long_rd}, x{fresh(long_rd)}, x{fresh(long_rd)}")
+        for _ in range(p.rng.randint(0, 2)):
+            p.e(f"    {p.rng.choice(['div', 'remu', 'divw']):<7} x{long_rd}, x{long_rd}, x{fresh(long_rd)}")
+    elif have_f and k < 0.55:
+        fd = p.rng.randrange(32)
+        if p.rng.random() < 0.5:
+            p.e(f"    fdiv.d  f{fd}, f{p.rng.randrange(32)}, f{p.rng.randrange(32)}")
+        else:
+            p.e(f"    fsqrt.d f{fd}, f{p.rng.randrange(32)}")
+        p.e(f"    fmv.x.d x{long_rd}, f{fd}")
+    elif k < 0.85:
+        addr = fresh(long_rd)
+        _sandbox_addr(p, addr, width=8)
+        p.e(f"    ld      x{long_rd}, 0(x{addr})")
+        for _ in range(p.rng.randint(0, 2)):
+            _to_sandbox(p, addr, long_rd)
+            p.e(f"    ld      x{long_rd}, 0(x{addr})")
+    else:
+        csr = _scratch_csr(p)
+        p.e(f"    csrr    x{long_rd}, {csr}")
+    if p.rng.random() < 0.5:
+        p.e(f"    sd      x{long_rd}, {p.rng.randrange(0, 0x400, 8)}(x27)")      # a store that cannot retire early
+    waw = fresh(long_rd)
+    mem_frac = p.rng.choice([0.2, 0.7])
+
+    def run(n):
+        for _ in range(n):
+            r = p.rng.random()
+            if r < 0.12:
+                p.e(f"    addi    x{waw}, x{fresh(long_rd)}, {p.rng.randint(-2047, 2047)}")
+            elif r < 0.12 + mem_frac:
+                if p.rng.random() < 0.5:
+                    rd = fresh(long_rd, waw)
+                    p.e(f"    {p.rng.choice(['ld', 'lw', 'lbu']):<7} x{rd}, {p.rng.randrange(0, 0x400, 8)}(x27)")
+                    recent.append(rd)
+                else:
+                    p.e(f"    {p.rng.choice(['sd', 'sw', 'sb']):<7} x{fresh(long_rd)}, {p.rng.randrange(0, 0x400, 8)}(x27)")
+            else:
+                rd = fresh(long_rd, waw)
+                p.e(f"    {p.rng.choice(['add', 'xor', 'sub', 'or', 'and', 'sll']):<7} x{rd}, x{fresh(long_rd)}, x{fresh(long_rd)}")
+                recent.append(rd)
+
+    run(p.rng.randint(10, 30))
+    if not p.loop_nesting:
+        over = Label("dp")
+        p.e(f"    {p.rng.choice(['beqz', 'bnez', 'bltz', 'bgez'])}    x{long_rd}, {over}")
+        run(p.rng.randint(10, 30))
+        p.e(f"{over}:")
+    else:
+        run(p.rng.randint(10, 30))
+    rd = fresh(long_rd)
+    p.e(f"    add     x{rd}, x{long_rd}, x{waw}")
+    recent.append(rd)
+    del recent[:-8]
+
+
+def emit_xr(p: Program, recent: list[int]):
+    """--xr: what recovery at execute (O3) has to get right. A forward branch that is always taken but resolves late
+    (on a divide by x0, all ones, or on a load of the branch's own encoding) is predicted not taken the first times,
+    so the block it skips runs only on the wrong path, killed when the branch writes back: stores and loads, AMOs and
+    LR/SC to the sandbox, divides (one started and killed), FP divides, ALU writes, FENCE and FENCE.I, CSR reads,
+    ECALL / EBREAK / an illegal word, a device read, a jump to the join, a nested always-taken branch that resolves
+    first (the younger recovers first, then the older kills it). The join reads registers the block wrote: they hold
+    their values from before the branch. Some shapes put an ALU op beside the branch (a dispatch pair either way), and
+    one puts a trap older than a fast mispredict (behind a divide the trap retires late; the branch recovers first);
+    one is a branch that resolves at once over a chain of jumps (the aligner redirects in the kill cycle).
+    Everything in a block is harmless if it ever runs for real (the branch's producer trapped)."""
+    have_m = "m" in p.args.isa and not p.args.no_div
+    have_f = "f" in p.args.isa
+    have_a = "a" in p.args.isa
+
+    fresh = p.reg_except
+
+    def alu(rd=None):
+        rd = fresh() if rd is None else rd
+        p.e(f"    {p.rng.choice(['add', 'sub', 'xor', 'or', 'and', 'sll']):<7} x{rd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+        recent.append(rd)
+        return rd
+
+    def wrong_path(join, written, depth=0):
+        for _ in range(p.rng.randint(1, 6)):
+            k = p.rng.random()
+            if k < 0.16:
+                p.e(f"    {p.rng.choice(['sd', 'sw', 'sh', 'sb']):<7} x{p.reg()}, {p.rng.randrange(0, 0x400, 8)}(x27)")
+            elif k < 0.28:
+                rd = fresh()
+                p.e(f"    {p.rng.choice(['ld', 'lw', 'lbu']):<7} x{rd}, {p.rng.randrange(0, 0x400, 8)}(x27)")
+                written.append(rd)
+            elif k < 0.40:
+                written.append(alu())
+            elif k < 0.48 and have_m:
+                rd = fresh()
+                p.e(f"    {p.rng.choice(['div', 'remu', 'divw']):<7} x{rd}, x{p.reg()}, x{p.reg()}")
+                written.append(rd)
+            elif k < 0.53 and have_f:
+                p.e(f"    fdiv.d  f{p.rng.randrange(32)}, f{p.rng.randrange(32)}, f{p.rng.randrange(32)}")
+            elif k < 0.60 and have_a:
+                a = fresh()
+                p.e(f"    addi    x{a}, x27, {p.rng.randrange(0, 0x400, 8)}")
+                written.append(a)
+                if p.rng.random() < 0.5:
+                    rd = fresh(a)
+                    p.e(f"    amoadd.d x{rd}, x{fresh(a)}, (x{a})")
+                else:
+                    rd = fresh(a)
+                    p.e(f"    lr.d    x{rd}, (x{a})")
+                    p.e(f"    sc.d    x{fresh(a)}, x{fresh(a)}, (x{a})")
+                written.append(rd)
+            elif k < 0.66:
+                p.e(f"    {p.rng.choice(['fence', 'fence.i'])}")
+            elif k < 0.71:
+                rd = fresh()
+                p.e(f"    csrr    x{rd}, {'sscratch' if p.args.priv == 'msu' else 'mscratch'}")
+                written.append(rd)
+            elif k < 0.78:
+                emit_fault(p, p.rng.choice(["ecall", "ebreak", "illegal"]))
+            elif k < 0.84:
+                m = fresh()
+                p.li(m, 0x0400F018)                       # a device read (never on the wrong path)
+                rd = fresh(m)
+                p.e(f"    lbu     x{rd}, 0(x{m})")
+                written += [m, rd]
+            elif k < 0.87:
+                p.e(f"    j       {join}")
+            elif k < 0.92:
+                # a jump past the join's reads: a frontend that followed the wrong path's redirect instead of the
+                # branch's own target would skip them
+                p.e(f"    j       {skip}")
+            elif depth == 0:
+                inner = Label("xri")                       # a younger mispredict that resolves first
+                p.e(f"    beqz    x0, {inner}")
+                wrong_path(inner, written, depth + 1)
+                p.e(f"{inner}:")
+            else:
+                written.append(alu())
+
+    join = Label("xr")
+    skip = Label("xrs")
+    written: list[int] = []
+    shape = p.rng.random()
+    if shape < 0.2:
+        # a branch that resolves at once over a chain of forward jumps: the aligner redirects nearly every cycle on
+        # the wrong path, so one of its redirects meets the kill; the one fetch must take is the branch's own
+        p.e(f"    beqz    x0, {join}")
+        for _ in range(p.rng.randint(3, 6)):
+            hop = Label("xrh")
+            p.e(f"    j       {hop}")
+            p.e(f"    {p.rng.choice(['nop', 'addi    x0, x0, 1'])}")
+            p.e(f"{hop}:")
+        written.append(alu())
+    elif shape < 0.35:
+        # a trap older than a fast mispredict: the illegal word retires behind a divide, after the branch recovered
+        if have_m:
+            p.e(f"    div     x{fresh()}, x{p.reg()}, x{p.reg()}")
+        emit_fault(p, "illegal")
+        p.e(f"    beqz    x0, {join}")
+        wrong_path(join, written)
+    else:
+        t = fresh()
+        own = None
+        if have_m and p.rng.random() < 0.6:
+            p.e(f"    {p.rng.choice(['div', 'divu']):<7} x{t}, x{fresh(t)}, x0")     # by zero: all ones
+        else:
+            own = Label("xro")
+            a = fresh(t)
+            p.e(f"    la      x{a}, {own}")
+            p.e(f"    lbu     x{t}, 0(x{a})")                                         # its own encoding's low byte: not 0
+        side = p.rng.random()
+        if side < 0.25:
+            alu(fresh(t))                                 # an ALU op (never the branch's register), then the branch
+        if own is not None:
+            p.e(f"{own}:")
+        p.e(f"    bnez    x{t}, {join}")
+        if 0.25 <= side < 0.5:
+            alu()                                                                     # the branch, then an ALU op
+        wrong_path(join, written)
+    p.e(f"{join}:")
+    for r in written[:3]:
+        rd = fresh()
+        p.e(f"    add     x{rd}, x{r}, x{p.reg_biased(recent)}")
+        recent.append(rd)
+    if not written:
+        written.append(alu())
+    p.e(f"{skip}:")
+    del recent[:-8]
+
+
+def emit_win(p: Program, recent: list[int]):
+    """--win: what an aligner over two fetch-buffer entries (O8b) has to get right. Code placed at a chosen halfword
+    of a dword (`.balign 8`, then 0-3 c.nops): a mix of 16- and 32-bit instructions, so a 32-bit one starts at every
+    halfword and crosses into the next dword from halfword 3; a jump or branch to a target at each halfword (what it
+    skips runs only on the wrong path when it is taken); a taken 32-bit branch or jump crossing a dword (the BTB never
+    holds one, the aligner predicts it); two 16-bit branches in one dword; a short loop whose top and whose backward
+    branch land at each offset (the BTB steers it, the hint can sit in the second entry of the window)."""
+    if "c" not in p.args.isa:
+        emit_alu(p, recent)
+        return
+
+    def pad(k=None):
+        p.e("    .balign 8")
+        for _ in range(p.rng.randint(0, 3) if k is None else k):
+            p.e("    .half   0x0001")                             # c.nop
+
+    def w32(line):
+        p.e("    .option push")
+        p.e("    .option norvc")
+        p.e(line)
+        p.e("    .option pop")
+
+    def op():
+        rd = p.reg()
+        if p.rng.random() < 0.5:
+            w32(f"    {p.rng.choice(['add', 'sub', 'xor', 'or', 'and', 'addw']):<7} x{rd}, x{p.reg_biased(recent)}, "
+                f"x{p.reg_biased(recent)}")
+        else:
+            p.e(f"    addi    x{rd}, x{rd}, {p.rng.choice([i for i in range(-32, 32) if i])}")   # c.addi
+        recent.append(rd)
+
+    def mix(lo, hi):
+        for _ in range(p.rng.randint(lo, hi)):
+            op()
+
+    k = p.rng.random()
+    if k < 0.30:                                                   # a mix from each start offset
+        pad()
+        mix(2, 7)
+    elif k < 0.50:                                                 # a jump or a branch to each halfword
+        lbl = Label("win")
+        r = p.reg_biased(recent)
+        br = p.rng.choice([f"    j       {lbl}", f"    beqz    x{r}, {lbl}", f"    bnez    x{r}, {lbl}"])
+        pad()
+        if p.rng.random() < 0.4:
+            w32(br)
+        else:
+            p.e(br)
+        mix(0, 3)
+        pad()
+        p.e(f"{lbl}:")
+        mix(1, 3)
+    elif k < 0.65:                                                 # a taken 32-bit branch or jump crossing a dword
+        lbl = Label("win")
+        pad(3)
+        w32(p.rng.choice([f"    beq     x0, x0, {lbl}", f"    bgeu    x0, x0, {lbl}", f"    jal     x0, {lbl}"]))
+        mix(0, 3)
+        pad()
+        p.e(f"{lbl}:")
+        mix(1, 2)
+    elif k < 0.80:                                                 # two 16-bit branches in one dword
+        l1, l2 = Label("win"), Label("win")
+        pad(p.rng.randint(0, 2))
+        p.e(f"    beqz    x{p.rng.choice([13, 14, 15])}, {l1}")   # c.beqz / c.bnez: x8-x15 only
+        p.e(f"    bnez    x{p.rng.choice([13, 14, 15])}, {l2}")
+        mix(0, 2)
+        p.e(f"{l1}:")
+        mix(0, 2)
+        p.e(f"{l2}:")
+        mix(1, 2)
+    else:                                                          # a short loop, its top and its branch at each offset
+        def body():
+            mix(1, 4)
+            if p.rng.random() < 0.5:
+                pad()
+        pad()
+        p.counted_loop(body, max_nesting=p.args.max_loop_nesting)
+    del recent[:-8]
+
+
+def emit_win16(p: Program, recent: list[int]):
+    """--win16: what 16-byte fetch (W3b) has to get right. Code placed at a chosen halfword of a 16-byte block
+    (`.balign 16`, then 0-7 c.nops): a mix of 16- and 32-bit instructions from each start, so a 32-bit one crosses the
+    block's middle from halfword 3 and the next block from halfword 7; a jump or branch to each halfword of a block (a
+    target in the upper dword is a request that answers one entry); a taken 32-bit branch or jump crossing the middle
+    (filed under the upper dword, where the second BTB lookup finds it) or into the next block; two branches in one
+    block, one in each dword; a short loop whose top and backward branch land at each offset, so it sits in one block
+    or spans a boundary (sieve's shape: the top in an upper dword, the branch crossing into the next dword)."""
+    if "c" not in p.args.isa:
+        emit_alu(p, recent)
+        return
+
+    def pad(k=None):
+        p.e("    .balign 16")
+        for _ in range(p.rng.randint(0, 7) if k is None else k):
+            p.e("    .half   0x0001")                             # c.nop
+
+    def nops(k):
+        for _ in range(k):
+            p.e("    .half   0x0001")
+
+    def w32(line):
+        p.e("    .option push")
+        p.e("    .option norvc")
+        p.e(line)
+        p.e("    .option pop")
+
+    def op():
+        rd = p.reg()
+        if p.rng.random() < 0.5:
+            w32(f"    {p.rng.choice(['add', 'sub', 'xor', 'or', 'and', 'addw']):<7} x{rd}, x{p.reg_biased(recent)}, "
+                f"x{p.reg_biased(recent)}")
+        else:
+            p.e(f"    addi    x{rd}, x{rd}, {p.rng.choice([i for i in range(-32, 32) if i])}")   # c.addi
+        recent.append(rd)
+
+    def mix(lo, hi):
+        for _ in range(p.rng.randint(lo, hi)):
+            op()
+
+    k = p.rng.random()
+    if k < 0.25:                                                   # a mix from each start halfword of a block
+        pad()
+        mix(3, 9)
+    elif k < 0.45:                                                 # a jump or a branch to each halfword of a block
+        lbl = Label("w16")
+        r = p.reg_biased(recent)
+        br = p.rng.choice([f"    j       {lbl}", f"    beqz    x{r}, {lbl}", f"    bnez    x{r}, {lbl}"])
+        pad()
+        if p.rng.random() < 0.4:
+            w32(br)
+        else:
+            p.e(br)
+        mix(0, 3)
+        pad()
+        p.e(f"{lbl}:")
+        mix(1, 3)
+    elif k < 0.60:                                                 # a taken 32-bit branch or jump crossing a dword
+        lbl = Label("w16")
+        pad(p.rng.choice([3, 7]))                                  # the block's middle, or into the next block
+        w32(p.rng.choice([f"    beq     x0, x0, {lbl}", f"    bgeu    x0, x0, {lbl}", f"    jal     x0, {lbl}"]))
+        mix(0, 3)
+        pad()
+        p.e(f"{lbl}:")
+        mix(1, 2)
+    elif k < 0.75:                                                 # two branches in one block, one in each dword
+        l1, l2 = Label("w16"), Label("w16")
+        k1 = p.rng.randint(0, 2)
+        pad(k1)
+        p.e(f"    beqz    x{p.rng.choice([13, 14, 15])}, {l1}")   # c.beqz / c.bnez: x8-x15 only
+        nops(3 - k1 + p.rng.randint(0, 3))                          # to a halfword of the upper dword
+        p.e(f"    bnez    x{p.rng.choice([13, 14, 15])}, {l2}")
+        mix(0, 2)
+        p.e(f"{l1}:")
+        mix(0, 2)
+        p.e(f"{l2}:")
+        mix(1, 2)
+    else:                                                          # a short loop, its top and its branch at each offset
+        if p.loop_nesting >= p.args.max_loop_nesting:
+            pad()
+            mix(2, 5)
+        else:
+            counter = 28 + p.loop_nesting
+            top = Label("loop")
+            p.li(counter, p.rng.randint(2, 6))
+            pad()
+            p.e(f"{top}:")
+            p.loop_nesting += 1
+            mix(1, 5)
+            p.loop_nesting -= 1
+            p.e(f"    addi    x{counter}, x{counter}, -1")
+            p.e(f"    bnez    x{counter}, {top}")
+    del recent[:-8]
+
+
+def emit_pair(p: Program, recent: list[int]):
+    """--pair: what a core that dispatches, executes and retires two a cycle (O4) has to get right. Runs of independent
+    ALU ops (both slots, both ALU ports, commit pairs); a pair whose second reads the first's destination (it waits
+    for that tag); both writing one register, then a reader (the younger's value stays); a multiply beside an ALU op,
+    in either slot (only port 0 multiplies); a load or a store beside an ALU op; a branch in either slot; an FP op
+    beside an integer one; and LR, an ALU op, a store and SC, so the store that clears the reservation can be the
+    second of a commit pair."""
+    have_m = "m" in p.args.isa
+    have_f = "f" in p.args.isa
+    have_a = "a" in p.args.isa
+
+    fresh = p.reg_except
+
+    def alu(rd=None, a=None, b=None):
+        rd = fresh() if rd is None else rd
+        a = p.reg_biased(recent) if a is None else a
+        b = p.reg_biased(recent) if b is None else b
+        if p.rng.random() < 0.3:
+            op = p.rng.choice(['addi', 'xori', 'ori', 'andi', 'slli', 'srai'])
+            imm = p.rng.randint(0, 63) if op in ('slli', 'srai') else p.rng.randint(-64, 63)
+            p.e(f"    {op:<7} x{rd}, x{a}, {imm}")
+        else:
+            p.e(f"    {p.rng.choice(['add', 'sub', 'xor', 'or', 'and', 'sll', 'srl', 'sra', 'slt', 'sltu', 'addw', 'subw']):<7} x{rd}, x{a}, x{b}")
+        recent.append(rd)
+        return rd
+
+    k = p.rng.random()
+    if k < 0.25:                                                   # a run of independent ALU ops
+        for _ in range(p.rng.randint(2, 6)):
+            alu()
+    elif k < 0.37:                                                 # the second reads the first's destination
+        x = alu()
+        if p.rng.random() < 0.5:
+            alu(a=x)
+        else:
+            alu(b=x)
+    elif k < 0.47:                                                 # both write one register, then a reader
+        x = fresh()
+        alu(rd=x)
+        alu(rd=x)
+        alu(a=x)
+    elif k < 0.57 and have_m:                                      # a multiply in either slot
+        mrd = fresh()
+        if p.rng.random() < 0.5:
+            p.e(f"    {p.rng.choice(['mul', 'mulh', 'mulhu', 'mulhsu', 'mulw']):<7} x{mrd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            alu()
+        else:
+            alu()
+            p.e(f"    {p.rng.choice(['mul', 'mulh', 'mulhu', 'mulhsu', 'mulw']):<7} x{mrd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+        recent.append(mrd)
+    elif k < 0.70:                                                 # a load or a store beside an ALU op
+        addr = fresh()
+        _sandbox_addr(p, addr, width=8)
+        first_alu = p.rng.random() < 0.5
+        if first_alu:
+            # not into the address register: the load or store below would use the ALU result as its address, a
+            # wild store that can land in the code with no FENCE.I (the cores may then fetch different bytes)
+            alu(rd=fresh(addr))
+        if p.rng.random() < 0.5:
+            rd = fresh(addr)
+            p.e(f"    {p.rng.choice(['ld', 'lw', 'lwu', 'lh', 'lbu']):<7} x{rd}, 0(x{addr})")
+            recent.append(rd)
+        else:
+            p.e(f"    {p.rng.choice(['sd', 'sw', 'sh', 'sb']):<7} x{fresh(addr)}, 0(x{addr})")
+        if not first_alu:
+            alu()
+    elif k < 0.80 and not p.loop_nesting:                          # a branch in either slot
+        lbl = p.reserve_label("fwd")
+        br = f"    {p.rng.choice(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu'])}     x{p.reg_biased(recent)}, x{p.reg_biased(recent)}, {lbl}"
+        if p.rng.random() < 0.5:
+            alu()
+            p.e(br)
+        else:
+            p.e(br)
+            alu()
+    elif k < 0.88 and have_f:                                      # an FP op beside an integer one
+        if p.rng.random() < 0.5:
+            alu()
+            emit_fp_op(p, recent)
+        else:
+            emit_fp_op(p, recent)
+            alu()
+    elif have_a and not p.args.sail_safe:                          # LR, ALU, store, SC: the store clears it
+        a_r = fresh()
+        _sandbox_addr(p, a_r, misaligned=False, width=8)
+        s_r = fresh(a_r)
+        _sandbox_addr(p, s_r, misaligned=False, width=8)
+        lr = fresh(a_r, s_r)
+        sfx = p.rng.choice(["w", "d"])
+        p.e(f"    lr.{sfx}    x{lr}, (x{a_r})")
+        alu(rd=fresh(a_r, s_r, lr))
+        p.e(f"    sd      x{fresh(s_r)}, 0(x{s_r})")
+        sc = fresh(a_r, s_r)
+        p.e(f"    sc.{sfx}    x{sc}, x{p.reg_biased(recent)}, (x{a_r})")
+        recent += [lr, sc]
+    else:
+        for _ in range(p.rng.randint(2, 4)):
+            alu()
+    del recent[:-8]
+
+
+def emit_triple(p: Program, recent: list[int]):
+    """--triple: what a core that dispatches three a cycle (W3f) has to get right, beside --pair's two. Runs of three
+    and more independent ALU ops (one of every three goes to the station: there are two ALU ports); a third that reads
+    the first's destination, or the second's, or both; two or three writers of one register and then a reader (the
+    youngest's value stays: the third slot's claim must win); every class in the third slot behind two ALU ops (a
+    multiply, a load, a store, a branch, an FP op, a CSR read, a divide: the last three dispatch alone); two memory
+    ops and an ALU op in each order (a group of three holds two with two engines); a branch in the first or second
+    slot with two behind it (a mispredict kills the rest of the group); LR, two ALU ops, a store and SC (the store
+    that clears the reservation can retire third); and x0 written by the older two and read by the third."""
+    have_m = "m" in p.args.isa
+    have_f = "f" in p.args.isa
+    have_a = "a" in p.args.isa
+
+    fresh = p.reg_except
+
+    def alu(rd=None, a=None, b=None):
+        rd = fresh() if rd is None else rd
+        a = p.reg_biased(recent) if a is None else a
+        b = p.reg_biased(recent) if b is None else b
+        if p.rng.random() < 0.3:
+            op = p.rng.choice(['addi', 'xori', 'ori', 'andi', 'slli', 'srai'])
+            imm = p.rng.randint(0, 63) if op in ('slli', 'srai') else p.rng.randint(-64, 63)
+            p.e(f"    {op:<7} x{rd}, x{a}, {imm}")
+        else:
+            p.e(f"    {p.rng.choice(['add', 'sub', 'xor', 'or', 'and', 'sll', 'srl', 'sra', 'slt', 'sltu', 'addw', 'subw']):<7} x{rd}, x{a}, x{b}")
+        if rd:
+            recent.append(rd)
+        return rd
+
+    def mem(addr, load=None):
+        """A load or a store at 0(addr) (a sandbox address)."""
+        if load is None:
+            load = p.rng.random() < 0.5
+        if load:
+            rd = fresh(addr)
+            p.e(f"    {p.rng.choice(['ld', 'lw', 'lwu', 'lh', 'lbu']):<7} x{rd}, 0(x{addr})")
+            recent.append(rd)
+        else:
+            p.e(f"    {p.rng.choice(['sd', 'sw', 'sh', 'sb']):<7} x{fresh(addr)}, 0(x{addr})")
+
+    k = p.rng.random()
+    if k < 0.20:                                                   # a run of three and more independent ALU ops
+        for _ in range(p.rng.randint(3, 9)):
+            alu()
+    elif k < 0.30:                                                 # the third reads the first's, the second's or both
+        x = alu()
+        y = alu()
+        c = p.rng.randrange(3)
+        if c == 0:
+            alu(a=x)
+        elif c == 1:
+            alu(b=y)
+        else:
+            alu(a=x, b=y)
+    elif k < 0.38:                                                 # two or three writers of one register, a reader
+        x = fresh()
+        for _ in range(p.rng.choice([2, 3])):
+            alu(rd=x, a=x if p.rng.random() < 0.3 else None)
+        alu(a=x)
+    elif k < 0.62:                                                 # every class in the third slot
+        alu()
+        alu()
+        c = p.rng.randrange(7)
+        if c == 0 and have_m:
+            mrd = fresh()
+            p.e(f"    {p.rng.choice(['mul', 'mulh', 'mulhu', 'mulw']):<7} x{mrd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            recent.append(mrd)
+        elif c in (0, 1):
+            addr = fresh()
+            _sandbox_addr(p, addr, width=8)
+            alu(rd=fresh(addr))
+            alu(rd=fresh(addr))
+            mem(addr)
+        elif c == 2 and not p.loop_nesting:
+            lbl = p.reserve_label("fwd")
+            p.e(f"    {p.rng.choice(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu'])}     x{p.reg_biased(recent)}, x{p.reg_biased(recent)}, {lbl}")
+        elif c == 3 and have_f:
+            emit_fp_op(p, recent)
+        elif c == 4:
+            rd = fresh()
+            p.e(f"    csrr    x{rd}, {_scratch_csr(p)}")
+            recent.append(rd)
+        elif c == 5 and have_m and not p.args.no_div:
+            drd = fresh()
+            p.e(f"    {p.rng.choice(['div', 'divu', 'rem', 'remuw']):<7} x{drd}, x{p.reg_biased(recent)}, x{p.reg_biased(recent)}")
+            recent.append(drd)
+        else:
+            alu()
+    elif k < 0.76:                                                 # two memory ops and an ALU op, in each order
+        a0 = fresh()
+        _sandbox_addr(p, a0, width=8)
+        a1 = fresh(a0)
+        _sandbox_addr(p, a1, width=8)
+        if p.rng.random() < 0.3:
+            # the same dword: the younger must see the older (a store then a load, or two stores in order)
+            p.e(f"    addi    x{a1}, x{a0}, 0")
+        c = p.rng.randrange(3)
+        if c == 0:
+            alu(rd=fresh(a0, a1))
+        mem(a0)
+        if c == 1:
+            alu(rd=fresh(a0, a1))
+        mem(a1)
+        if c == 2:
+            alu(rd=fresh(a0, a1))
+    elif k < 0.86 and not p.loop_nesting:                          # a branch in the first or second slot
+        lbl = p.reserve_label("fwd")
+        br = f"    {p.rng.choice(['beq', 'bne', 'blt', 'bge', 'bltu', 'bgeu'])}     x{p.reg_biased(recent)}, x{p.reg_biased(recent)}, {lbl}"
+        if p.rng.random() < 0.5:
+            p.e(br)
+            alu()
+            alu()
+        else:
+            alu()
+            p.e(br)
+            alu()
+    elif k < 0.93 and have_a and not p.args.sail_safe:             # LR, two ALU ops, a store, SC
+        a_r = fresh()
+        _sandbox_addr(p, a_r, misaligned=False, width=8)
+        s_r = fresh(a_r)
+        _sandbox_addr(p, s_r, misaligned=False, width=8)
+        lr = fresh(a_r, s_r)
+        sfx = p.rng.choice(["w", "d"])
+        p.e(f"    lr.{sfx}    x{lr}, (x{a_r})")
+        alu(rd=fresh(a_r, s_r, lr))
+        alu(rd=fresh(a_r, s_r, lr))
+        p.e(f"    sd      x{fresh(s_r)}, 0(x{s_r})")
+        sc = fresh(a_r, s_r)
+        p.e(f"    sc.{sfx}    x{sc}, x{p.reg_biased(recent)}, (x{a_r})")
+        recent += [lr, sc]
+    else:                                                          # x0 written by the older two, read by the third
+        alu(rd=0)
+        alu(rd=0)
+        alu(a=0, b=p.reg_biased(recent))
     del recent[:-8]
 
 
@@ -726,9 +1591,7 @@ def emit_csr(p: Program, recent: list[int]):
         recent.append(rd)
         del recent[:-8]
         return
-    csr = "sscratch" if p.args.priv == "msu" else "mscratch"
-    if p.irq:
-        csr = "stval" if p.args.priv == "msu" else "mtval"     # the scratch CSRs are the handlers' pointers
+    csr = _scratch_csr(p)                                      # the scratch CSRs are the handlers' pointers
     op = p.rng.choice(["csrrw", "csrrs", "csrrc"])
     rd = p.reg_biased(recent)
     rs1 = p.reg_biased(recent)
@@ -1551,7 +2414,8 @@ def emit_pmp(p: Program):
             # dword): the two pages of the straddling instruction, and the span of a fetch that starts in the first, can
             # then differ in X
             entries[2] = entries[1]
-            entries[1] = (pocket_cfg(_PMP_A_NAPOT), napot_pmpaddr(PROBE_HI_VPN << 12, 0x1000))
+            entries[1] = (pocket_cfg(_PMP_A_NAPOT),
+                          napot_pmpaddr(PROBE_HI_VPN << 12, 0x800 if p.args.probe_half else 0x1000))
         if p.args.sv39 and rng.random() < 0.35:
             # an NA4 word over the first half of one PTE of the PMPT_VA table, ahead of the region that covers the
             # whole table: a PTE read is eight bytes, so it only partly overlaps the word and is no match for it,
@@ -2290,8 +3154,35 @@ def emit_main_body(p: Program):
     have_f = "f" in a.isa
 
     def one_instr():
+        if getattr(a, "ooo", False) and p.rng.random() < 0.25:
+            emit_ooo(p, recent)
+            return
+        if getattr(a, "deep", False) and p.rng.random() < 0.06 and getattr(p, "deep_n", 0) < DEEP_MAX:
+            emit_deep(p, recent)
+            return
+        if getattr(a, "pair", False) and p.rng.random() < 0.30:
+            emit_pair(p, recent)
+            return
+        if getattr(a, "triple", False) and p.rng.random() < 0.30:
+            emit_triple(p, recent)
+            return
+        if getattr(a, "xr", False) and p.rng.random() < 0.15:
+            emit_xr(p, recent)
+            return
+        if getattr(a, "win", False) and p.rng.random() < 0.20:
+            emit_win(p, recent)
+            return
+        if getattr(a, "win16", False) and p.rng.random() < 0.20:
+            emit_win16(p, recent)
+            return
         if getattr(a, "mem_dense", False) and p.rng.random() < 0.30:
             emit_mem_pair(p, recent)
+            return
+        if getattr(a, "dc", False) and p.rng.random() < 0.25:
+            emit_dc(p, recent)
+            return
+        if getattr(a, "mem2", False) and p.rng.random() < 0.30:
+            emit_mem2(p, recent)
             return
         if have_f and p.rng.random() < 0.25:
             emit_fp(p, recent)
@@ -2430,6 +3321,10 @@ def render(p: Program) -> str:
     return "\n".join(lines) + "\n"
 
 
+class CodeTooLong(Exception):
+    """The body ran into the trap handlers at 0x8000 (the link reports the overlap)."""
+
+
 def toolchain_build(asm_path: Path, out_base: Path, isa: str, has_pagetables: bool, has_pocket: bool = False,
                     has_probe: bool = False, has_ptpmp: bool = False):
     # -j (only-section) with a section name absent from the ELF is a
@@ -2443,8 +3338,13 @@ def toolchain_build(asm_path: Path, out_base: Path, isa: str, has_pagetables: bo
     hexf = out_base.with_suffix(".hex")
     subprocess.run(["riscv64-unknown-elf-as", "-g", f"-march={march}", "-mabi=lp64",
                      "-o", str(obj), str(asm_path)], check=True)
-    subprocess.run(["riscv64-unknown-elf-ld", "-T", str(GEN_DIR / "link.ld"),
-                     "-o", str(elf), str(obj)], check=True)
+    r = subprocess.run(["riscv64-unknown-elf-ld", "-T", str(GEN_DIR / "link.ld"),
+                        "-o", str(elf), str(obj)], capture_output=True, text=True)
+    sys.stdout.write(r.stdout); sys.stderr.write(r.stderr)
+    if r.returncode != 0:
+        if "overlaps section .text.entry" in r.stderr:
+            raise CodeTooLong()
+        raise subprocess.CalledProcessError(r.returncode, r.args)
     sections = ["-j", ".text.entry", "-j", ".text.handlers",
                 "-j", ".data.sandbox", "-j", ".data.misc"]
     if has_pagetables:
@@ -2475,6 +3375,10 @@ def main():
                     help="with --sv39: also provoke instruction page faults (code pages with A clear, jumps to "
                          "pages that cannot be fetched from, a 32-bit instruction whose second page faults). "
                          "--no-sv39-fetch keeps every fetch fault-free, for a core that does not translate fetches")
+    ap.add_argument("--probe-half", action="store_true", dest="probe_half",
+                    help="with --sv39 --pmp and no --irq: the high probe page's own PMP pocket covers only the first "
+                         "half of the page. A fetch reaches only that page's first parcel, so nothing a correct core "
+                         "does changes; a second-parcel check at the wrong offset falls outside the pocket")
     ap.add_argument("--irq", action="store_true",
                      help="run the body with interrupts enabled, for the lockstep "
                           "harness's own interrupt injection (--irq-mode): source "
@@ -2489,8 +3393,41 @@ def main():
     ap.add_argument("--mem-dense", action="store_true", dest="mem_dense",
                     help="a third of the instructions are runs of stores and loads on the same, overlapping and "
                          "neighbouring bytes (see emit_mem_pair): for the store buffer")
+    ap.add_argument("--dc", action="store_true",
+                    help="a quarter of the instructions are runs of loads, stores and atomics on two lines of the "
+                         "sandbox 2-6 KiB apart (see emit_dc): for the D$ inside the core (O5a)")
+    ap.add_argument("--mem2", action="store_true",
+                    help="a third of the instructions are runs of memory ops back to back on two bases, with the "
+                         "hazards between two of them that run at once (see emit_mem2): for two memory engines (W3c)")
+    ap.add_argument("--ooo", action="store_true",
+                    help="a quarter of the instructions are long-latency producers with independent work and their "
+                         "consumers behind them (see emit_ooo): for out-of-order issue")
+    ap.add_argument("--deep", action="store_true",
+                    help="some instructions are long producers with 20-60 independent ops behind them and a branch "
+                         "on the long result over part of them (see emit_deep): for the big window (O7)")
+    ap.add_argument("--pair", action="store_true",
+                    help="a third of the instructions are shaped to pair at dispatch and commit, with the hazards of "
+                         "a pair (see emit_pair): for the two-wide core (O4)")
+    ap.add_argument("--triple", action="store_true",
+                    help="a third of the instructions are groups shaped for three dispatches and commits, with the "
+                         "hazards of a group of three (see emit_triple): for the three-wide core (W3f)")
+    ap.add_argument("--xr", action="store_true",
+                    help="some instructions are late, always-taken branches with a wrong path of everything that "
+                         "must never take effect (see emit_xr): for recovery at execute (O3)")
+    ap.add_argument("--win", action="store_true",
+                    help="a fifth of the instructions are placed at chosen halfwords: 32-bit ones crossing dwords, "
+                         "branch targets at every offset, two branches in a dword (see emit_win): for the window "
+                         "aligner (O8b)")
+    ap.add_argument("--win16", action="store_true",
+                    help="a fifth of the instructions are placed at chosen halfwords of 16-byte blocks: crossings of "
+                         "the block's middle and of its end, branch targets at every halfword, two branches in a "
+                         "block, loops across a block boundary (see emit_win16): for 16-byte fetch (W3b)")
     ap.add_argument("--no-div", action="store_true", dest="no_div",
                     help="keep M to the multiplies (for cores without a divider yet)")
+    ap.add_argument("--no-dev-read", action="store_true", dest="no_dev_read",
+                    help="no device read that runs for real (--mem-dense's UART LSR read becomes the value it reads): "
+                         "for a side whose data path caches devices (lockstep's cache configuration refills the "
+                         "device's line, so its MMIO-read log can never match the other side's)")
     ap.add_argument("--len", type=int, default=200)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--dep-bias", type=float, default=0.3, dest="dep_bias")
@@ -2528,16 +3465,26 @@ def main():
         args.output = GEN_DIR / f"gen_{args.seed}"
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
-    p = build_program(args)
-    text = render(p)
-    asm_path = args.output.with_suffix(".s")
-    asm_path.write_text(text)
-    print(f"wrote {asm_path}")
-
-    if args.build:
-        elf, hexf = toolchain_build(asm_path, args.output, args.isa, bool(p.pagetable_data), bool(p.pocket_code),
-                                    bool(p.probe_code), bool(p.ptpmp_data))
-        print(f"built {elf}, {hexf}")
+    # A body that runs into the handlers at 0x8000 is made again from the same seed with a fifth fewer instructions
+    # (a dense profile at --len 500 sits close to the limit); every other program is exactly what it was.
+    for attempt in range(5):
+        p = build_program(args)
+        text = render(p)
+        asm_path = args.output.with_suffix(".s")
+        asm_path.write_text(text)
+        print(f"wrote {asm_path}")
+        if not args.build:
+            break
+        try:
+            elf, hexf = toolchain_build(asm_path, args.output, args.isa, bool(p.pagetable_data), bool(p.pocket_code),
+                                        bool(p.probe_code), bool(p.ptpmp_data))
+            print(f"built {elf}, {hexf}")
+            break
+        except CodeTooLong:
+            if attempt == 4:
+                raise
+            args.len = max(50, args.len * 4 // 5)
+            print(f"the body runs into the handlers: again from seed {args.seed} with --len {args.len}")
 
 
 if __name__ == "__main__":

@@ -230,7 +230,42 @@ module soc (
 `ifdef QV_REF_AS_CORE
 `define QV_SOC_CORE_PARAMS
 `else
-`define QV_SOC_CORE_PARAMS #(.PMA_RAM_SIZE(64'h0400_0000))
+`define QV_SOC_CORE_PARAMS #(.PMA_RAM_SIZE(64'h0400_0000), .FETCH16(SOC_FETCH16))
+`endif
+    // (W3b) the pipelined core fetches 16-byte blocks (QV_PIPE_FETCH16, default 1 since W3h): the I$ answers both
+    // dwords of a block (cache_complex's FETCH_PAIR) and the core takes the upper one on wb_fetch_dat_hi_i
+`ifndef QV_PIPE_FETCH16
+`define QV_PIPE_FETCH16 1
+`endif
+`ifdef QV_REF_AS_CORE
+    localparam bit SOC_FETCH16 = 1'b0;
+`else
+    localparam bit SOC_FETCH16 = (`QV_PIPE_FETCH16 != 0);
+`endif
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [63:0] core_wb_fetch_dat_hi;      // (the reference core has no upper fetch dword)
+    /* verilator lint_on UNUSEDSIGNAL */
+    // (O5a) the pipelined core with its own D$ (QV_PIPE_DCACHE, the same default as design/pipe/core.sv): the D$ on
+    // the bus is then left out (cache0's data port goes straight to memory, as the D$ would forward a miss), and the
+    // Debug Module's writes to RAM empty their line from the core's D$
+`ifndef QV_PIPE_DCACHE
+`define QV_PIPE_DCACHE 1
+`endif
+`ifdef QV_REF_AS_CORE
+    localparam bit SOC_BUS_DC = 1'b1;
+`else
+    localparam bit SOC_BUS_DC = (`QV_PIPE_DCACHE == 0);
+`endif
+    // (W3a) the pipelined core's store buffer drains a beat a cycle (QV_PIPE_SB_PIPE, the same default as
+    // design/pipe/core.sv): its next beat is on the bus in the previous one's response cycle, which arb0 then forwards
+    // for the core (PIPE_M0) while still dropping the Debug Module's held request
+`ifndef QV_PIPE_SB_PIPE
+`define QV_PIPE_SB_PIPE 1
+`endif
+`ifdef QV_REF_AS_CORE
+    localparam bit SOC_SB_PIPE = 1'b0;
+`else
+    localparam bit SOC_SB_PIPE = (`QV_PIPE_SB_PIPE != 0);
 `endif
     core `QV_SOC_CORE_PARAMS core0 (
         .clk(clk), .rst(rst),
@@ -243,6 +278,10 @@ module soc (
         .wb_mem_lock_o(wb_mem_lock),
         .icache_flush_o(icache_flush), .i_mtip(clint_mtip), .i_time(clint_mtime),
         .i_meip(plic_meip), .i_seip(plic_seip),
+`ifndef QV_REF_AS_CORE
+        .i_snoop_valid(sba_we && sba_ack && !sba_err && !sba_addr[26]), .i_snoop_addr(sba_addr[31:3]),
+        .wb_fetch_dat_hi_i(core_wb_fetch_dat_hi),
+`endif
 
         /*
          * Milestone 4 (core.sv halt/resume FSM) added real
@@ -280,7 +319,7 @@ module soc (
      * which every slave behind decoder0 would otherwise re-fire on -- see
      * design/wb_arbiter2.sv's own header.
      */
-    wb_arbiter2 #(.DROP_REQ_ON_RESP(1'b1)) arb0 (
+    wb_arbiter2 #(.DROP_REQ_ON_RESP(1'b1), .PIPE_M0(SOC_SB_PIPE)) arb0 (
         .clk(clk), .rst(rst),
         .m0_addr_i(core_wb_mem_addr), .m0_dat_i(core_wb_mem_dat_m2s), .m0_dat_o(core_wb_mem_dat_s2m),
         .m0_sel_i(core_wb_mem_sel), .m0_we_i(core_wb_mem_we), .m0_cyc_i(core_wb_mem_cyc), .m0_stb_i(core_wb_mem_stb),
@@ -410,10 +449,11 @@ module soc (
     // traffic AND any System Bus Access targeting a RAM address, both
     // already correctly arbitrated/decoded upstream by arb0/decoder0
     // before either ever reaches here).
-    cache_complex cache0 (
+    cache_complex #(.DC_EN(SOC_BUS_DC), .FETCH_PAIR(SOC_FETCH16)) cache0 (
         .clk(clk), .rst(rst),
         .fetch_addr_i(core_wb_fetch_addr), .fetch_cyc_i(core_wb_fetch_cyc), .fetch_stb_i(core_wb_fetch_stb),
         .fetch_dat_o(core_wb_fetch_dat), .fetch_ack_o(core_wb_fetch_ack), .fetch_err_o(core_wb_fetch_err),
+        .fetch_dat_hi_o(core_wb_fetch_dat_hi),
         .data_addr_i(ram_addr), .data_dat_i(ram_dat_o), .data_dat_o(ram_dat_i), .data_sel_i(ram_sel),
         .data_we_i(ram_we), .data_cyc_i(ram_cyc), .data_stb_i(ram_stb),
         .data_ack_o(ram_ack), .data_err_o(ram_err), .flush_i(icache_flush),

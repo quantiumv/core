@@ -47,8 +47,13 @@
  * 3 ebreak (arms dcsr.ebreak*), 4 trigger, 5 progbuf, 6 reserved
  * registers x22/x23 and the sandbox base x27 are the script's to use
  * (the program was generated with qvgen --dbg), 7 hold the halt request
- * across a resume, 8 action-0 triggers allowed. mode_i == 0 disables the
- * script.
+ * across a resume, 8 action-0 triggers allowed, 9 a trigger is armed in
+ * two phases of three and only 2 or 4 bytes past dpc: on the instruction
+ * after the one the hart resumes at, which heads the ROB at the first
+ * sample point after the resume, where an interrupt left pending by the
+ * halt (or raised by its Program Buffer runs) is taken (the same number
+ * of draws, so bit 9 off is the stream it always was). mode_i == 0
+ * disables the script.
  *
  * An action-0 trigger is a breakpoint exception, and the generated
  * programs' trap handlers answer a breakpoint by skipping the
@@ -78,7 +83,14 @@ module lockstep_dbg (
     input  logic [63:0] max_retire_i,  // 0 = the run ends at a tohost store, not at a count
 
     input  logic        rvfi_valid,
+    input  logic        rvfi_valid2 = 1'b0,   // a second retirement in the same cycle (a core that retires two)
+    input  logic        rvfi_valid3 = 1'b0,   // ... and a third (a core that retires three, W3)
     input  logic        debug_mode_i,  // core.o_debug_mode
+    // mode B (lockstep_side.sv): this side halts only where the other side ended a group of retirements, so the
+    // halt is raised only after a retirement that ended one (last_bnd_i); with late_i that is a sample point the
+    // other side misses as well, and both halt after the next group
+    input  logic        bnd_mode_i,
+    input  logic        last_bnd_i,
 
     // the DM's plain register interface
     output logic [6:0]  o_reg_addr,
@@ -151,7 +163,7 @@ module lockstep_dbg (
     logic [63:0] retired_q;
     always @(posedge clk) begin
         if (rst)             retired_q <= 64'b0;
-        else if (rvfi_valid) retired_q <= retired_q + 64'b1;
+        else if (rvfi_valid) retired_q <= retired_q + (rvfi_valid3 ? 64'd3 : rvfi_valid2 ? 64'd2 : 64'd1);
     end
 
     // xorshift32. Called as a statement-level step, never inside an
@@ -604,9 +616,9 @@ module lockstep_dbg (
                     newdcsr[12] = (k == 0) || (b12 == 0);
                 end
                 if (feat_i[2] && rnd(4) == 0) newdcsr[10] = ~newdcsr[10];    // stopcount
-                if (feat_i[4] && rnd(3) == 0) begin                   // arm one trigger a few instructions ahead
+                if (feat_i[4] && (feat_i[9] ? rnd(3) != 0 : rnd(3) == 0)) begin   // arm one trigger a few instructions ahead
                     slot = rnd(2);
-                    cnt  = rnd(11);
+                    cnt  = feat_i[9] ? 1 + rnd(2) : rnd(11);         // (bit 9) the instruction after dpc's
                     ar_write({4'b0, CSR_TSELECT}, 64'(slot));
                     ar_write({4'b0, CSR_TDATA2},  dpc + 64'(2 * cnt));
                     v = 64'b0;
@@ -655,7 +667,7 @@ module lockstep_dbg (
                 while (1) begin
                     tick;
                     if (debug_mode_i) break;
-                    if (!raised && feat_i[0] && retired_q >= target
+                    if (!raised && feat_i[0] && retired_q >= target && (!bnd_mode_i || last_bnd_i)
                             && (max_retire_i == 64'b0 || retired_q + 64'(PHASE_MARGIN) <= max_retire_i)) begin
                         if (late_i) tick;
                         o_halt_req = 1'b1;
