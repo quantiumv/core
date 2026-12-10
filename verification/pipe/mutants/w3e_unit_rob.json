@@ -1,0 +1,41 @@
+{
+ "dut": "design/pipe/qv_rob.sv",
+ "tb": "design/pipe/qv_rob_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_rob.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "a third view with two entries",
+   "old": "    assign o_head2_valid = count >= PTR_W'(3);",
+   "new": "    assign o_head2_valid = count >= PTR_W'(2);"
+  },
+  {
+   "name": "a third pop without the second",
+   "old": "    wire pop3  = pop2 && i_commit_pop3 && o_head2_valid;",
+   "new": "    wire pop3  = pop && i_commit_pop3 && o_head2_valid;"
+  },
+  {
+   "name": "the head moves past two on three pops",
+   "old": "    wire [PTR_W-1:0] head_next = head_q + PTR_W'(pop) + PTR_W'(pop2) + PTR_W'(pop3);",
+   "new": "    wire [PTR_W-1:0] head_next = head_q + PTR_W'(pop) + PTR_W'(pop2);"
+  },
+  {
+   "name": "two behind the head reads one behind",
+   "old": "    wire [PTR_W-1:0] head2_q   = head_q + PTR_W'(2);",
+   "new": "    wire [PTR_W-1:0] head2_q   = head_q + PTR_W'(1);"
+  }
+ ]
+}

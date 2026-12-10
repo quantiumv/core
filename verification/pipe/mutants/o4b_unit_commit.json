@@ -1,0 +1,231 @@
+{
+ "dut": "design/pipe/qv_commit.sv",
+ "tb": "design/pipe/qv_commit_pair_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "pairs with COMMIT_W 1",
+   "old": "            assign ret[k]   = (k < COMMIT_W) && commit && &s_pl[k-1:0] && &s_ok[k:1] && &s_grp[k:1];",
+   "new": "            assign ret[k]   = commit && &s_pl[k-1:0] && &s_ok[k:1] && &s_grp[k:1];"
+  },
+  {
+   "name": "a trapping head pairs",
+   "old": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "            assign s_pl[k]  = (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize"
+  },
+  {
+   "name": "a CSR head pairs",
+   "old": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_SYS) && !c.serialize"
+  },
+  {
+   "name": "a system head pairs",
+   "old": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && !c.serialize"
+  },
+  {
+   "name": "a serializing head pairs",
+   "old": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS)"
+  },
+  {
+   "name": "a mispredicted head pairs",
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
+   "new": "                              && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;"
+  },
+  {
+   "name": "a FENCE head pairs",
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
+   "new": "                              && !e.mispredict && !s_atomic && !i_pb_active && !i_dbg_stepping;"
+  },
+  {
+   "name": "an atomic head pairs",
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
+   "new": "                              && !e.mispredict && !s_fence && !i_pb_active && !i_dbg_stepping;"
+  },
+  {
+   "name": "pairs in a Program Buffer run",
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
+   "new": "                              && !e.mispredict && !s_fence && !s_atomic && !i_dbg_stepping;"
+  },
+  {
+   "name": "pairs in a single step",
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
+   "new": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active;"
+  },
+  {
+   "name": "pairs with no second",
+   "old": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug",
+   "new": "            assign s_ok[k]  = e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug"
+  },
+  {
+   "name": "pairs with a second not complete",
+   "old": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug",
+   "new": "            assign s_ok[k]  = hv[k] && !c.xcpt && !c.trig_exc && !c.trig_debug"
+  },
+  {
+   "name": "a second with a fault marker pairs",
+   "old": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug",
+   "new": "            assign s_ok[k]  = hv[k] && e.complete && !c.trig_exc && !c.trig_debug"
+  },
+  {
+   "name": "a second with an action-0 trigger pairs",
+   "old": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug",
+   "new": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_debug"
+  },
+  {
+   "name": "a second with an action-1 trigger pairs",
+   "old": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug",
+   "new": "            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc"
+  },
+  {
+   "name": "a CSR second pairs",
+   "old": "                              && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "                              && (c.cls != QV_FU_SYS) && !c.serialize"
+  },
+  {
+   "name": "a system second pairs",
+   "old": "                              && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "                              && (c.cls != QV_FU_CSR) && !c.serialize"
+  },
+  {
+   "name": "a serializing second pairs",
+   "old": "                              && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize",
+   "new": "                              && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS)"
+  },
+  {
+   "name": "a FENCE second pairs",
+   "old": "                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))",
+   "new": "                              && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))"
+  },
+  {
+   "name": "an atomic second pairs",
+   "old": "                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))",
+   "new": "                              && !s_fence && (!s_lsu[k] || (hrok[k] && !r.xcpt))"
+  },
+  {
+   "name": "a memory second pairs without its result",
+   "old": "                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))",
+   "new": "                              && !s_fence && !s_atomic && (!s_lsu[k] || (!r.xcpt))"
+  },
+  {
+   "name": "a memory second pairs with a fault",
+   "old": "                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))",
+   "new": "                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k]))"
+  },
+  {
+   "name": "two posted stores pair",
+   "old": "            assign s_grp[k] = !(s_post[k] && |s_post[k-1:0]) && !(s_ctl[k] && |s_ctl[k-1:0])",
+   "new": "            assign s_grp[k] = !(s_ctl[k] && |s_ctl[k-1:0])"
+  },
+  {
+   "name": "a posted second pairs without room",
+   "old": "                              && (!s_post[k] || i_sb_ready);",
+   "new": "                              && 1'b1;"
+  },
+  {
+   "name": "two branches pair",
+   "old": "            assign s_grp[k] = !(s_post[k] && |s_post[k-1:0]) && !(s_ctl[k] && |s_ctl[k-1:0])",
+   "new": "            assign s_grp[k] = !(s_post[k] && |s_post[k-1:0])"
+  },
+  {
+   "name": "two FP-state writes pair",
+   "old": "                              && !(s_fpw[k] && |s_fpw[k-1:0]);",
+   "new": "                              ;"
+  },
+  {
+   "name": "port 2 writes the head's value",
+   "old": "    assign o_regfile2_data = he1.value;",
+   "new": "    assign o_regfile2_data = he0.value;"
+  },
+  {
+   "name": "port 2 writes an FP destination",
+   "old": "    assign o_regfile2_we   = ret[1] && he1.rd_wen && !hc1.rd_fp;",
+   "new": "    assign o_regfile2_we   = ret[1] && he1.rd_wen;"
+  },
+  {
+   "name": "the second's claim clear has the head's tag",
+   "old": "    assign o_commit2_tag    = ht1;",
+   "new": "    assign o_commit2_tag    = i_head_tag;"
+  },
+  {
+   "name": "minstret counts one",
+   "old": "    assign o_instr_retired2 = ret[1];",
+   "new": "    assign o_instr_retired2 = 1'b0;"
+  },
+  {
+   "name": "the order counter moves by one",
+   "old": "            order_q         <= order_q + 64'(n_ret);",
+   "new": "            order_q         <= order_q + 64'd1;"
+  },
+  {
+   "name": "the architectural pc stops at the head's next",
+   "old": "        else if (commit)        arch_pc_q <= last_next_pc;",
+   "new": "        else if (commit)        arch_pc_q <= actual_next_pc;"
+  },
+  {
+   "name": "a mispredicted second does not redirect",
+   "old": "                              || young_redir;",
+   "new": "                              ;"
+  },
+  {
+   "name": "a mispredicted second redirects to the head's next",
+   "old": "                            : last_next_pc;",
+   "new": "                            : actual_next_pc;"
+  },
+  {
+   "name": "a store second leaves the reservation",
+   "old": "        end else if (|(ret & s_stc)) begin",
+   "new": "        end else if (commit && i_head_ctrl.is_store_class) begin"
+  },
+  {
+   "name": "a posted second is not pushed",
+   "old": "    assign o_sb_push1 = ret[1] && s_post[1];\n    assign o_sb_push  = |(ret & s_post);",
+   "new": "    assign o_sb_push1 = 1'b0;\n    assign o_sb_push  = ret[0] && s_post[0];"
+  },
+  {
+   "name": "the FP write goes to the head's rd",
+   "old": "    assign o_fprf_sel  = fp_w[2] ? he2.rd : fp_w[1] ? he1.rd : he0.rd;",
+   "new": "    assign o_fprf_sel  = he0.rd;"
+  },
+  {
+   "name": "an FP second's flags are lost",
+   "old": "                       : (fp_w[1] && hc1.cls == QV_FU_FPU) ? he1.fflags",
+   "new": "                       : (1'b0) ? he1.fflags"
+  },
+  {
+   "name": "the predictors train on the head only",
+   "old": "    assign t_entry = (ret[2] && s_ctl[2]) ? he2 : (ret[1] && s_ctl[1]) ? he1 : he0;",
+   "new": "    assign t_entry = he0;"
+  },
+  {
+   "name": "channel 1 has the head's order",
+   "old": "    assign o_rvfi1_order      = order_q + 64'd1;",
+   "new": "    assign o_rvfi1_order      = order_q;"
+  },
+  {
+   "name": "channel 1 shows the head's access",
+   "old": "    assign o_rvfi1_mem_addr   = s_lsu[1] ? hr1.mem_addr  : 64'b0;",
+   "new": "    assign o_rvfi1_mem_addr   = s_lsu[1] ? hr0.mem_addr  : 64'b0;"
+  },
+  {
+   "name": "the next interrupt check compares with the head's next pc",
+   "old": "            prev_pc_wdata_q <= last_next_pc;",
+   "new": "            prev_pc_wdata_q <= actual_next_pc;"
+  }
+ ]
+}

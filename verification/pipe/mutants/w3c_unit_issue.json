@@ -1,0 +1,90 @@
+{
+ "dut": "design/pipe/qv_issue.sv",
+ "tb": "design/pipe/qv_dispatch2_tb.sv",
+ "files": [
+  "design/alu.sv",
+  "design/register_file.sv",
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_exu_alu.sv",
+  "design/pipe/qv_rob.sv",
+  "design/pipe/qv_rs.sv",
+  "design/pipe/qv_issue.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_dispatch2_tb.CSR_LATE=1",
+  "-Pqv_dispatch2_tb.RS_DEPTH=2",
+  "-Pqv_dispatch2_tb.COMMIT_W=2"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "a memory pair ignores the room for two",
+   "old": "&& (to_lsu1 ? (mem_pair ? i_lsu_free2 : i_lsu_free)\n",
+   "new": "&& (to_lsu1 ? i_lsu_free\n"
+  },
+  {
+   "name": "the queue takes the pair's second op with room for one",
+   "old": "wire to_lsq1 = LSQ_WAIT && to_lsu1 && (mem_pair ? i_lsu_free2 : i_lsu_free);",
+   "new": "wire to_lsq1 = LSQ_WAIT && to_lsu1 && i_lsu_free;"
+  },
+  {
+   "name": "two memory ops never pair, even with two engines",
+   "old": " && !(to_lsu && to_lsu1 && !MEM2) &&",
+   "new": " && !(to_lsu && to_lsu1) &&"
+  },
+  {
+   "name": "a memory pair puts slot 1's operands on the first port",
+   "old": "        if (o_issue2 && to_lsu1 && !mem_pair) begin\n            o_lsu_opa",
+   "new": "        if (o_issue2 && to_lsu1) begin\n            o_lsu_opa"
+  },
+  {
+   "name": "a memory pair puts slot 1's op on the first port",
+   "old": "        if (o_issue2 && to_lsu1 && !mem_pair) begin\n            o_lsu_req = req1;",
+   "new": "        if (o_issue2 && to_lsu1) begin\n            o_lsu_req = req1;"
+  },
+  {
+   "name": "the second port is valid without a pair",
+   "old": "o_lsu_req1.valid = o_issue2 && mem_pair;",
+   "new": "o_lsu_req1.valid = mem_pair;"
+  },
+  {
+   "name": "the second port carries a single memory op",
+   "old": "o_lsu_req1.valid = o_issue2 && mem_pair;",
+   "new": "o_lsu_req1.valid = o_issue2;"
+  },
+  {
+   "name": "slot 1's address is always ready",
+   "old": "o_lsu_opa1.rdy = a1_ready;",
+   "new": "o_lsu_opa1.rdy = 1'b1;"
+  },
+  {
+   "name": "slot 1's address loses its producer's tag",
+   "old": "o_lsu_opa1.tag = q1_tag;",
+   "new": "o_lsu_opa1.tag = '0;"
+  },
+  {
+   "name": "slot 1's address is late",
+   "old": "o_lsu_opa1.late = q1_late;",
+   "new": "o_lsu_opa1.late = 1'b1;"
+  },
+  {
+   "name": "slot 1's store data is always ready",
+   "old": "o_lsu_opb1.rdy = b1_ready;",
+   "new": "o_lsu_opb1.rdy = 1'b1;"
+  },
+  {
+   "name": "slot 1's store data waits on slot 1's address producer",
+   "old": "o_lsu_opb1.tag = q2_tag;",
+   "new": "o_lsu_opb1.tag = q1_tag;"
+  }
+ ]
+}

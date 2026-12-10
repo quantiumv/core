@@ -1,0 +1,46 @@
+{
+ "dut": "design/pipe/qv_rob.sv",
+ "tb": "design/pipe/qv_rob_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_rob.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "a third allocation without room for three",
+   "old": "    wire alloc3 = alloc2 && i_alloc3_valid && o_alloc_ready3;",
+   "new": "    wire alloc3 = alloc2 && i_alloc3_valid;"
+  },
+  {
+   "name": "room for three with two free",
+   "old": "    assign o_alloc_ready3 = (ROB_DEPTH >= 3) && ((tail_q - head_q) <= PTR_W'(ROB_DEPTH - 3));",
+   "new": "    assign o_alloc_ready3 = (ROB_DEPTH >= 3) && ((tail_q - head_q) <= PTR_W'(ROB_DEPTH - 2));"
+  },
+  {
+   "name": "three allocations move the tail by two",
+   "old": "                        tail_q                  <= tail_q + PTR_W'(3);",
+   "new": "                        tail_q                  <= tail_q + PTR_W'(2);"
+  },
+  {
+   "name": "the third's tag is the second's",
+   "old": "    wire [PTR_W-1:0] tail2_q   = tail_q + PTR_W'(2);",
+   "new": "    wire [PTR_W-1:0] tail2_q   = tail_q + PTR_W'(1);"
+  },
+  {
+   "name": "lookup 6 reads lookup 7's entry",
+   "old": "    assign o_lookup6_value    = value_q[l6_idx];",
+   "new": "    assign o_lookup6_value    = value_q[l7_idx];"
+  }
+ ]
+}

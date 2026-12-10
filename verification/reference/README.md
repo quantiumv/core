@@ -306,6 +306,25 @@ verified on its own (for the FPU: TestFloat, Sail and ACT).
   says little here: its programs never read the counters, and `cycle` and
   `time` cannot match Sail's. ACT is the evidence. `QV_ZICNTR_EN=0` builds
   the reference as before (the three CSRs do not exist, errata E10).
+- **O4 (2026-11-10): `csr_file`'s `i_instr_retired2`.** The pipelined core
+  can retire two instructions a cycle, so `csr_file` takes a second
+  retirement pulse (minstret counts both). It defaults to 0 and the
+  reference never drives it: the regenerated `ref_csr_file.sv` behaves as
+  before. The same regeneration brought `ref_exu_fpu.sv` up to a comment
+  that O1 had changed in `qv_exu_fpu.sv`.
+- **W3e (2026-11-29): `csr_file`'s `i_instr_retired3`.** The pipelined core
+  can retire three instructions a cycle, so `csr_file` takes a third pulse
+  (with the first two, minstret counts three). It defaults to 0 and the
+  reference never drives it: the regenerated `ref_csr_file.sv` behaves as
+  before. Only that copy was regenerated (`ref_exu_fpu.sv`,
+  `ref_fpu_divsqrt.sv` and `ref_fpu_pipe.sv` lag O3's inert kill port,
+  a separate change).
+- **O3 (2026-11-29): the FPU's `i_kill_vec`.** O3 (2026-11-13, recovery at
+  execute) gave `qv_fpu_pipe.sv`, `qv_fpu_divsqrt.sv` and `qv_exu_fpu.sv` an
+  `i_kill_vec` input (tags a recovery has killed) defaulting to 0, and the
+  copies were not regenerated until `check_copies.sh` caught it. The
+  reference never drives it, so the regenerated `ref_fpu_pipe.sv`,
+  `ref_fpu_divsqrt.sv` and `ref_exu_fpu.sv` behave as before.
 
 ## Running the reference as `core`
 

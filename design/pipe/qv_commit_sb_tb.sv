@@ -6,7 +6,8 @@
  *
  * A store the LSU posted (lsu_res.posted) retires only while the buffer has room, and is pushed in the very
  * cycle it retires -- never when an interrupt or a halt takes the slot, never when it does not retire. Any
- * other memory op retires whatever the buffer says. FENCE.I and an EBREAK that traps wait for an empty buffer
+ * other memory op retires whatever the buffer says. FENCE.I, an EBREAK that traps and a FENCE ordering writes
+ * before reads (pred.W, succ.R, not FENCE.TSO) wait for an empty buffer
  * (FENCE.I also for fetch to be idle, and its fetch hold is up meanwhile); an EBREAK that enters Debug Mode is
  * not a retirement and does not wait; every other head ignores both signals.
  */
@@ -24,7 +25,6 @@ module qv_commit_sb_tb;
 
     logic                    head_valid = 1'b0;
     rob_entry_t              e = '0;
-    rvfi_shadow_t            sh = '0;
     rob_ctrl_t               c = '0;
     logic [QV_ROB_TAG_W-1:0] tag = '0;
     logic [63:0]             csr_rdata = '0, mtvec = '0, mepc = '0;
@@ -35,7 +35,7 @@ module qv_commit_sb_tb;
     logic [QV_ROB_TAG_W-1:0] c_tag;
     logic [11:0]             csr_addr;
     logic [63:0]             rf_data, csr_wdata, trap_cause, trap_val, arch_pc, next_pc, redirect_pc;
-    logic [63:0]             r_order, r_rs1_rdata, r_rs2_rdata, r_rd_wdata, r_pc_rdata, r_pc_wdata;
+    logic [63:0]             r_order, r_rd_wdata, r_pc_rdata, r_pc_wdata;
     logic [31:0]             r_insn;
     lsu_res_t                lres = '0;
     logic [63:0]             r_mem_addr, r_mem_rdata, r_mem_wdata;
@@ -62,7 +62,7 @@ module qv_commit_sb_tb;
     qv_commit #(.RESET_PC(64'h1000)) dut (
         .clk(clk), .rst(rst),
         .i_head_valid(head_valid), .i_head_entry(e), .i_head_tag(tag),
-        .i_head_shadow(sh), .i_head_ctrl(c), .i_lsu_res(lres), .o_commit_pop(pop),
+        .i_head_ctrl(c), .i_lsu_res(lres), .o_commit_pop(pop),
         .o_res_valid(res_valid), .o_res_addr(res_addr),
         .o_sret_taken(sret_taken), .o_trap_to_s(trap_to_s), .o_priv(priv),
         .i_stvec(stvec), .i_sepc(sepc), .i_medeleg(medeleg),
@@ -85,7 +85,6 @@ module qv_commit_sb_tb;
         .o_redirect_valid(redirect), .o_redirect_pc(redirect_pc), .o_redirect_ctx(redirect_ctx),
         .o_rvfi_order(r_order), .o_rvfi_insn(r_insn), .o_rvfi_trap(r_trap), .o_rvfi_intr(r_intr),
         .o_rvfi_rs1_addr(r_rs1_addr), .o_rvfi_rs2_addr(r_rs2_addr),
-        .o_rvfi_rs1_rdata(r_rs1_rdata), .o_rvfi_rs2_rdata(r_rs2_rdata),
         .o_rvfi_rd_addr(r_rd_addr), .o_rvfi_rd_wdata(r_rd_wdata),
         .o_rvfi_pc_rdata(r_pc_rdata), .o_rvfi_pc_wdata(r_pc_wdata),
         .o_rvfi_mem_addr(r_mem_addr), .o_rvfi_mem_rmask(r_mem_rmask), .o_rvfi_mem_wmask(r_mem_wmask),
@@ -253,6 +252,76 @@ module qv_commit_sb_tb;
         check("... as a debug entry, not a retirement", b(commit_now), 64'd0);
         retire();
         dcsr = '0;
+        sb_empty = 1'b1;
+
+        // ---- a FENCE ordering writes before reads waits for an empty buffer (it retires as an ALU no-op) ----
+        sb_empty = 1'b0;
+        set_entry(arch_pc, 32'h0330_000F, 0, 1'b0, 64'd0);   // fence rw,rw
+        #1;
+        check("fence rw,rw, buffer not empty: does not retire", b(commit_now), 64'd0);
+        check("fence rw,rw, buffer not empty: no redirect", b(redirect), 64'd0);
+        sb_empty = 1'b1;
+        #1;
+        check("fence rw,rw, buffer empty: retires", b(commit_now), 64'd1);
+        retire();
+        sb_empty = 1'b0;
+        set_entry(arch_pc, 32'h0120_000F, 0, 1'b0, 64'd0);   // fence w,r
+        #1;
+        check("fence w,r, buffer not empty: does not retire", b(commit_now), 64'd0);
+        sb_empty = 1'b1;
+        #1;
+        check("fence w,r, buffer empty: retires", b(commit_now), 64'd1);
+        retire();
+        sb_empty = 1'b0;
+        set_entry(arch_pc, 32'h0FF0_000F, 0, 1'b0, 64'd0);   // fence iorw,iorw
+        #1;
+        check("fence iorw,iorw, buffer not empty: does not retire", b(commit_now), 64'd0);
+        sb_empty = 1'b1;
+        #1;
+        check("fence iorw,iorw, buffer empty: retires", b(commit_now), 64'd1);
+        retire();
+        // the ones that leave W->R open retire with a non-empty buffer
+        sb_empty = 1'b0;
+        set_entry(arch_pc, 32'h0230_000F, 0, 1'b0, 64'd0);   // fence r,rw: no W before
+        #1;
+        check("fence r,rw, buffer not empty: retires", b(commit_now), 64'd1);
+        retire();
+        set_entry(arch_pc, 32'h0110_000F, 0, 1'b0, 64'd0);   // fence w,w: no R after
+        #1;
+        check("fence w,w, buffer not empty: retires", b(commit_now), 64'd1);
+        retire();
+        set_entry(arch_pc, 32'h0100_000F, 0, 1'b0, 64'd0);   // pause (fence w,0)
+        #1;
+        check("pause, buffer not empty: retires", b(commit_now), 64'd1);
+        retire();
+        set_entry(arch_pc, 32'h8330_000F, 0, 1'b0, 64'd0);   // fence.tso: W->R is not ordered
+        #1;
+        check("fence.tso, buffer not empty: retires", b(commit_now), 64'd1);
+        retire();
+        // a FENCE that traps (a fault marker, or an action-0 trigger) does not wait
+        set_entry(arch_pc, 32'h0330_000F, 0, 1'b0, 64'd0);
+        c.xcpt = 1'b1; c.cause = 4'd1;
+        #1;
+        check("fence rw,rw with a fault marker, buffer not empty: retires as a trap", b(commit_now), 64'd1);
+        check("... the trap is taken", b(trap_taken), 64'd1);
+        retire();
+        set_entry(arch_pc, 32'h0330_000F, 0, 1'b0, 64'd0);
+        c.trig_exc = 1'b1;
+        #1;
+        check("fence rw,rw with an action-0 trigger, buffer not empty: retires as a trap", b(commit_now), 64'd1);
+        check("... cause 3", trap_cause, 64'd3);
+        retire();
+        // an ALU op whose bits 24 and 21 are set (addi x5, x0, 0x12) is not a FENCE
+        set_entry(arch_pc, 32'h0120_0293, 5, 1'b1, 64'h12);
+        #1;
+        check("addi with FENCE's pred.W/succ.R bits, buffer not empty: retires", b(commit_now), 64'd1);
+        retire();
+        // the same bits on a head that is not an ALU op (an encoding that is not a FENCE never has them)
+        set_entry(arch_pc, 32'h0330_000F, 0, 1'b0, 64'd0);
+        c.cls = QV_FU_CSR;
+        #1;
+        check("FENCE bits on a non-ALU head, buffer not empty: retires", b(commit_now), 64'd1);
+        retire();
         sb_empty = 1'b1;
 
         // ---- everything else ignores both signals ----

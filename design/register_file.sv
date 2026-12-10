@@ -48,9 +48,30 @@ module register_file #(
     input logic     [(l2_num_regs - 1):0]   i_read_gpr_B_sel,
     output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_B_data,
 
+    // O4: two more read ports, for the second instruction dispatched in a cycle (unconnected: register 0)
+    input logic     [(l2_num_regs - 1):0]   i_read_gpr_C_sel = '0,
+    output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_C_data,
+    input logic     [(l2_num_regs - 1):0]   i_read_gpr_D_sel = '0,
+    output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_D_data,
+    // W3f: the third dispatching uop's sources (unconnected, they read x0)
+    input logic     [(l2_num_regs - 1):0]   i_read_gpr_E_sel = '0,
+    output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_E_data,
+    input logic     [(l2_num_regs - 1):0]   i_read_gpr_F_sel = '0,
+    output logic    [(`WORD_SIZE - 1):0]    o_read_gpr_F_data,
+
     input logic                         i_load_gpr,
     input logic [(l2_num_regs - 1):0]   i_load_gpr_sel,
-    input logic [(`WORD_SIZE - 1):0]    i_load_gpr_data
+    input logic [(`WORD_SIZE - 1):0]    i_load_gpr_data,
+
+    // O4: a second write port, for the second retirement of a pair. It is the younger instruction, so it wins a
+    // write to the same register in the same cycle. Unconnected, it never writes.
+    input logic                         i_load2_gpr = 1'b0,
+    input logic [(l2_num_regs - 1):0]   i_load2_gpr_sel = '0,
+    input logic [(`WORD_SIZE - 1):0]    i_load2_gpr_data = '0,
+    // W3e: a third, for the third retirement of a group (the youngest: it wins over both)
+    input logic                         i_load3_gpr = 1'b0,
+    input logic [(l2_num_regs - 1):0]   i_load3_gpr_sel = '0,
+    input logic [(`WORD_SIZE - 1):0]    i_load3_gpr_data = '0
 );
     /* num_regs general purpose registers, each WORD_SIZE bit wide. */
     logic [(`WORD_SIZE - 1):0]  gp_registers [0:(num_regs - 1)];
@@ -76,6 +97,10 @@ module register_file #(
      */
     assign o_read_gpr_A_data = (i_read_gpr_A_sel == 0) ? '0 : gp_registers[i_read_gpr_A_sel];
     assign o_read_gpr_B_data = (i_read_gpr_B_sel == 0) ? '0 : gp_registers[i_read_gpr_B_sel];
+    assign o_read_gpr_C_data = (i_read_gpr_C_sel == 0) ? '0 : gp_registers[i_read_gpr_C_sel];
+    assign o_read_gpr_D_data = (i_read_gpr_D_sel == 0) ? '0 : gp_registers[i_read_gpr_D_sel];
+    assign o_read_gpr_E_data = (i_read_gpr_E_sel == 0) ? '0 : gp_registers[i_read_gpr_E_sel];
+    assign o_read_gpr_F_data = (i_read_gpr_F_sel == 0) ? '0 : gp_registers[i_read_gpr_F_sel];
 
 
     /* Write. */
@@ -90,6 +115,12 @@ module register_file #(
         if (i_load_gpr && (i_load_gpr_sel != 0)) begin: load_gpr
             gp_registers[i_load_gpr_sel] <= i_load_gpr_data;
         end: load_gpr
+        if (i_load2_gpr && (i_load2_gpr_sel != 0)) begin: load2_gpr
+            gp_registers[i_load2_gpr_sel] <= i_load2_gpr_data;
+        end: load2_gpr
+        if (i_load3_gpr && (i_load3_gpr_sel != 0)) begin: load3_gpr
+            gp_registers[i_load3_gpr_sel] <= i_load3_gpr_data;
+        end: load3_gpr
     end: write
 endmodule: register_file
 

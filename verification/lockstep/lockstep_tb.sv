@@ -20,7 +20,7 @@
  * Everything else is genuine runtime data and comes in as a plusarg:
  * +HEXFILE=<path> +TOHOST_ADDR=<hex> +MAX_RETIRE=<n> +TIMEOUT=<cycles>
  * +IRQ_MODE=<0|1|2> +IRQ_SEED=<n> +IRQ_LATE=<0|1> +DLY_SEED_A=<n> +DLY_SEED_B=<n>
- * +DBG_MODE=<0|1> +DBG_SEED=<n> +DBG_DENSITY=<n> +DBG_FEAT=<mask> +DBG_LATE=<0|1>
+ * +DBG_MODE=<0|1> +DBG_SEED=<n> +DBG_DENSITY=<n> +DBG_FEAT=<mask> +DBG_LATE=<0|1> +MODE_B (see "mode B")
  * (scripted debugger, see lockstep_dbg.sv; DBG_MODE 0 = off)
  * +CORRUPT_AT=<order> +CORRUPT_FIELD=<code> +DUMP_FROM=<cycles> (0 = no
  * VCD).
@@ -59,7 +59,8 @@ module lockstep_tb #(
     parameter int QV_MUTANT_B     = 0,
     parameter bit MEMCFG_B_CACHE  = 1'b0,
     parameter int DELAY_MAX       = 0,
-    parameter bit B_PIPE          = 1'b0
+    parameter bit B_PIPE          = 1'b0,
+    parameter bit MEMCFG_B_BUSDC  = 1'b1     // (W3a) with MEMCFG_B_CACHE: 0 is soc.sv's (no bus D$; memcfg soc)
 );
     // ---------------- plusargs ----------------
     string       hex_path;
@@ -108,6 +109,29 @@ module lockstep_tb #(
     logic a_stopped, b_stopped;         // see "exact stop" below
     logic b_stop_req;                   // side B has pushed its stop_at records: halt it (see below)
 
+    // ---------------- mode B ----------------
+    // Side B may retire more than one instruction a cycle (QV_PIPE_COMMIT_W 2 or 3) and then samples interrupts and
+    // halts only after each group, where side A, one at a time, samples after every retirement. So side B publishes,
+    // per retirement, whether it ended a group (bnd_ring, by retirement order), side A may not pass a retirement before
+    // side B has made it, and side A sees the interrupt levels and the script's halt only at those boundaries
+    // (lockstep_irq.sv, lockstep_side.sv, lockstep_dbg.sv): after a retirement inside one of side B's groups its
+    // interrupt pins read 0 and its script halt waits, so it takes either only where side B can (and mip's pin bits
+    // are not compared, as with the late modes). The stop is side B's alone, at the end of a group. On by
+    // itself when side B retires two or three a cycle; +MODE_B forces it on (with one a cycle every retirement is a
+    // boundary, and the verdicts must be mode A's).
+`ifndef QV_PIPE_COMMIT_W
+`define QV_PIPE_COMMIT_W 3                // the core's default (design/pipe/core.sv)
+`endif
+    logic   mode_b;
+    initial mode_b = (B_PIPE && `QV_PIPE_COMMIT_W > 1) || $test$plusargs("MODE_B");
+    logic   bnd_ring [0:255];
+    longint b_pub;                      // side B's retirements so far, each with its bit in bnd_ring
+    initial begin
+        b_pub = 0;
+        for (int i = 0; i < 256; i++) bnd_ring[i] = 1'b1;
+    end
+    logic   a_bnd, a_wait_b;
+
     always #5 if (!pace_a_hold) clk_a = ~clk_a;
     always #5 if (!pace_b_hold) clk_b = ~clk_b;
     always #5 clk_mon = ~clk_mon;
@@ -149,7 +173,7 @@ module lockstep_tb #(
         .irq_mode_i(irq_mode[31:0]), .irq_seed_i(irq_seed[31:0]), .irq_density_i(irq_density[31:0]), .irq_late_i(irq_late != 0),
         .dbg_mode_i(dbg_mode[31:0]), .dbg_seed_i(dbg_seed[31:0]), .dbg_density_i(dbg_density[31:0]),
         .dbg_feat_i(dbg_feat[31:0]), .dbg_late_i(dbg_late != 0), .dbg_max_retire_i(max_retire[63:0]),
-        .stop_i(1'b0),
+        .stop_i(1'b0), .bnd_mode_i(mode_b), .bnd_i(a_bnd),
         .rvfi_valid(a_rvfi_valid), .rvfi_order(a_rvfi_order), .rvfi_insn(a_rvfi_insn),
         .rvfi_trap(a_rvfi_trap), .rvfi_halt(a_rvfi_halt), .rvfi_intr(a_rvfi_intr),
         .rvfi_mode(a_rvfi_mode), .rvfi_ixl(a_rvfi_ixl),
@@ -215,17 +239,35 @@ module lockstep_tb #(
     logic [63:0] b_ev_order, b_ev_a, b_ev_b;
     logic [15:0] b_fp_word;
     logic [63:0] b_fp_wdata;
+    // (O4) side B's second retirement in a cycle, channel 1 (lockstep_side.sv); never valid with one a cycle
+    logic        b1_valid, b1_trap, b1_intr;
+    logic [63:0] b1_order, b1_pc_rdata, b1_pc_wdata, b1_rd_wdata, b1_rs1_rdata, b1_rs2_rdata;
+    logic [63:0] b1_mem_addr, b1_mem_rdata, b1_mem_wdata, b1_minstret, b1_fp_wdata;
+    logic [31:0] b1_insn;
+    logic [1:0]  b1_mode;
+    logic [4:0]  b1_rs1_addr, b1_rs2_addr, b1_rd_addr;
+    logic [7:0]  b1_mem_rmask, b1_mem_wmask;
+    logic [15:0] b1_fp_word;
+    // (W3) side B's third retirement in a cycle, channel 2; never valid with fewer than three a cycle
+    logic        b2_valid, b2_trap, b2_intr;
+    logic [63:0] b2_order, b2_pc_rdata, b2_pc_wdata, b2_rd_wdata, b2_rs1_rdata, b2_rs2_rdata;
+    logic [63:0] b2_mem_addr, b2_mem_rdata, b2_mem_wdata, b2_minstret, b2_fp_wdata;
+    logic [31:0] b2_insn;
+    logic [1:0]  b2_mode;
+    logic [4:0]  b2_rs1_addr, b2_rs2_addr, b2_rd_addr;
+    logic [7:0]  b2_mem_rmask, b2_mem_wmask;
+    logic [15:0] b2_fp_word;
 
     lockstep_side #(
         .QV_MUTANT(QV_MUTANT_B), .CORE_PIPE(B_PIPE), .MEMCFG_CACHE(MEMCFG_B_CACHE),
-        .DELAY_MAX(DELAY_MAX)
+        .DELAY_MAX(DELAY_MAX), .BUS_DC(MEMCFG_B_BUSDC)
     ) side_b (
         .clk(clk_b), .rst(rst),
         .delay_seed_fetch_i(dly_seed_b[31:0]), .delay_seed_mem_i(dly_seed_b[31:0] + 32'h1000),
         .irq_mode_i(irq_mode[31:0]), .irq_seed_i(irq_seed[31:0]), .irq_density_i(irq_density[31:0]), .irq_late_i(irq_late != 0),
         .dbg_mode_i(dbg_mode[31:0]), .dbg_seed_i(dbg_seed[31:0]), .dbg_density_i(dbg_density[31:0]),
         .dbg_feat_i(dbg_feat[31:0]), .dbg_late_i(dbg_late != 0), .dbg_max_retire_i(max_retire[63:0]),
-        .stop_i(b_stop_req),
+        .stop_i(b_stop_req), .bnd_mode_i(1'b0), .bnd_i(1'b1),
         .rvfi_valid(b_rvfi_valid), .rvfi_order(b_rvfi_order), .rvfi_insn(b_rvfi_insn),
         .rvfi_trap(b_rvfi_trap), .rvfi_halt(b_rvfi_halt), .rvfi_intr(b_rvfi_intr),
         .rvfi_mode(b_rvfi_mode), .rvfi_ixl(b_rvfi_ixl),
@@ -244,6 +286,20 @@ module lockstep_tb #(
         .rvfi_csr_medeleg_rmask(), .rvfi_csr_medeleg_wmask(), .rvfi_csr_medeleg_rdata(), .rvfi_csr_medeleg_wdata(),
         .rvfi_csr_satp_rmask(), .rvfi_csr_satp_wmask(), .rvfi_csr_satp_rdata(), .rvfi_csr_satp_wdata(),
         .rvfi_any_trap_taken(b_rvfi_any_trap_taken), .rvfi_any_debug_entry(b_rvfi_any_debug_entry),
+        .rvfi1_valid(b1_valid), .rvfi1_order(b1_order), .rvfi1_insn(b1_insn), .rvfi1_trap(b1_trap),
+        .rvfi1_intr(b1_intr), .rvfi1_mode(b1_mode), .rvfi1_rs1_addr(b1_rs1_addr), .rvfi1_rs2_addr(b1_rs2_addr),
+        .rvfi1_rd_addr(b1_rd_addr), .rvfi1_rs1_rdata(b1_rs1_rdata), .rvfi1_rs2_rdata(b1_rs2_rdata),
+        .rvfi1_rd_wdata(b1_rd_wdata), .rvfi1_pc_rdata(b1_pc_rdata), .rvfi1_pc_wdata(b1_pc_wdata),
+        .rvfi1_mem_addr(b1_mem_addr), .rvfi1_mem_rdata(b1_mem_rdata), .rvfi1_mem_wdata(b1_mem_wdata),
+        .rvfi1_mem_rmask(b1_mem_rmask), .rvfi1_mem_wmask(b1_mem_wmask),
+        .o1_minstret(b1_minstret), .o1_fp_word(b1_fp_word), .o1_fp_wdata(b1_fp_wdata),
+        .rvfi2_valid(b2_valid), .rvfi2_order(b2_order), .rvfi2_insn(b2_insn), .rvfi2_trap(b2_trap),
+        .rvfi2_intr(b2_intr), .rvfi2_mode(b2_mode), .rvfi2_rs1_addr(b2_rs1_addr), .rvfi2_rs2_addr(b2_rs2_addr),
+        .rvfi2_rd_addr(b2_rd_addr), .rvfi2_rs1_rdata(b2_rs1_rdata), .rvfi2_rs2_rdata(b2_rs2_rdata),
+        .rvfi2_rd_wdata(b2_rd_wdata), .rvfi2_pc_rdata(b2_pc_rdata), .rvfi2_pc_wdata(b2_pc_wdata),
+        .rvfi2_mem_addr(b2_mem_addr), .rvfi2_mem_rdata(b2_mem_rdata), .rvfi2_mem_wdata(b2_mem_wdata),
+        .rvfi2_mem_rmask(b2_mem_rmask), .rvfi2_mem_wmask(b2_mem_wmask),
+        .o2_minstret(b2_minstret), .o2_fp_word(b2_fp_word), .o2_fp_wdata(b2_fp_wdata),
         .o_cause(b_cause), .o_tval(b_tval),
         .o_current_priv(b_current_priv),
         .o_mtvec(b_mtvec), .o_stvec(b_stvec), .o_mepc(b_mepc), .o_sepc(b_sepc),
@@ -384,6 +440,20 @@ module lockstep_tb #(
 
     lockstep_rec rec_b (
         .clk_push(clk_b), .clk_pop(clk_mon), .rst(rst),
+        .rvfi1_valid(b1_valid), .rvfi1_order(b1_order), .rvfi1_pc_rdata(b1_pc_rdata), .rvfi1_pc_wdata(b1_pc_wdata),
+        .rvfi1_insn(b1_insn), .rvfi1_trap(b1_trap), .rvfi1_intr(b1_intr), .rvfi1_mode(b1_mode),
+        .rvfi1_rd_addr(b1_rd_addr), .rvfi1_rd_wdata(b1_rd_wdata), .rvfi1_rs1_addr(b1_rs1_addr),
+        .rvfi1_rs1_rdata(b1_rs1_rdata), .rvfi1_rs2_addr(b1_rs2_addr), .rvfi1_rs2_rdata(b1_rs2_rdata),
+        .rvfi1_mem_addr(b1_mem_addr), .rvfi1_mem_rmask(b1_mem_rmask), .rvfi1_mem_wmask(b1_mem_wmask),
+        .rvfi1_mem_rdata(b1_mem_rdata), .rvfi1_mem_wdata(b1_mem_wdata),
+        .o1_minstret(b1_minstret), .o1_fp_word(b1_fp_word), .o1_fp_wdata(b1_fp_wdata),
+        .rvfi2_valid(b2_valid), .rvfi2_order(b2_order), .rvfi2_pc_rdata(b2_pc_rdata), .rvfi2_pc_wdata(b2_pc_wdata),
+        .rvfi2_insn(b2_insn), .rvfi2_trap(b2_trap), .rvfi2_intr(b2_intr), .rvfi2_mode(b2_mode),
+        .rvfi2_rd_addr(b2_rd_addr), .rvfi2_rd_wdata(b2_rd_wdata), .rvfi2_rs1_addr(b2_rs1_addr),
+        .rvfi2_rs1_rdata(b2_rs1_rdata), .rvfi2_rs2_addr(b2_rs2_addr), .rvfi2_rs2_rdata(b2_rs2_rdata),
+        .rvfi2_mem_addr(b2_mem_addr), .rvfi2_mem_rmask(b2_mem_rmask), .rvfi2_mem_wmask(b2_mem_wmask),
+        .rvfi2_mem_rdata(b2_mem_rdata), .rvfi2_mem_wdata(b2_mem_wdata),
+        .o2_minstret(b2_minstret), .o2_fp_word(b2_fp_word), .o2_fp_wdata(b2_fp_wdata),
         .rvfi_valid(b_rvfi_valid), .rvfi_order(b_rvfi_order),
         .rvfi_pc_rdata(b_rvfi_pc_rdata), .rvfi_pc_wdata(b_rvfi_pc_wdata), .rvfi_insn(b_rvfi_insn),
         .rvfi_trap(b_rvfi_trap), .rvfi_intr(b_rvfi_intr), .rvfi_mode(b_rvfi_mode),
@@ -442,7 +512,7 @@ module lockstep_tb #(
     logic [63:0] fail_order, match_count, ev_match_count;
 
     lockstep_cmp cmp0 (
-        .clk(clk_mon), .rst(rst), .irq_late_i(irq_late != 0),
+        .clk(clk_mon), .rst(rst), .irq_late_i(irq_late != 0 || mode_b),
         .a_rec_avail(a_rec_avail), .a_rec_total(a_rec_total), .a_rec_pop(a_rec_pop),
         .a_order(a_rp_order), .a_pc_rdata(a_rp_pc_rdata), .a_pc_wdata(a_rp_pc_wdata), .a_insn(a_rp_insn),
         .a_trap(a_rp_trap), .a_intr(a_rp_intr), .a_mode(a_rp_mode),
@@ -522,13 +592,47 @@ module lockstep_tb #(
     endfunction
 
     always @(posedge clk_a)
-        if (!rst && tohost_store(a_rvfi_valid, a_rvfi_trap, a_rvfi_mem_wmask, a_rvfi_mem_addr, a_rvfi_mem_wdata)
+        if (!rst && !mode_b && tohost_store(a_rvfi_valid, a_rvfi_trap, a_rvfi_mem_wmask, a_rvfi_mem_addr, a_rvfi_mem_wdata)
                  && (stop_at == 0 || longint'(a_rvfi_order) + 1 < stop_at))
             stop_at = longint'(a_rvfi_order) + 1;
+    // Side B may retire two or three in a cycle (channel 1, O4; channel 2, W3): its stop is then the end of that
+    // group, never inside it (side B cannot stop there; in mode B only side B sets it, and a MAX_RETIRE that falls
+    // inside a group moves to its end).
+    wire [63:0] b_last_order = b2_valid ? b2_order : b1_valid ? b1_order : b_rvfi_order;
+    wire        b_tohost     = tohost_store(b_rvfi_valid, b_rvfi_trap, b_rvfi_mem_wmask, b_rvfi_mem_addr, b_rvfi_mem_wdata)
+                               || tohost_store(b1_valid, b1_trap, b1_mem_wmask, b1_mem_addr, b1_mem_wdata)
+                               || tohost_store(b2_valid, b2_trap, b2_mem_wmask, b2_mem_addr, b2_mem_wdata);
     always @(posedge clk_b)
-        if (!rst && tohost_store(b_rvfi_valid, b_rvfi_trap, b_rvfi_mem_wmask, b_rvfi_mem_addr, b_rvfi_mem_wdata)
-                 && (stop_at == 0 || longint'(b_rvfi_order) + 1 < stop_at))
-            stop_at = longint'(b_rvfi_order) + 1;
+        if (!rst && b_rvfi_valid) begin
+            if (b_tohost && (stop_at == 0 || longint'(b_rvfi_order) + 1 < stop_at))
+                stop_at = longint'(b_last_order) + 1;
+            else if ((b1_valid && stop_at == longint'(b_rvfi_order) + 1)
+                     || (b2_valid && stop_at == longint'(b1_order) + 1))
+                stop_at = longint'(b_last_order) + 1;
+        end
+
+    // mode B: side B's boundaries (a retirement ends a group unless a later channel retires behind it), and side A's
+    // wait
+    always @(posedge clk_b)
+        if (!rst && b_rvfi_valid) begin
+            if (mode_b && longint'(b_last_order) - longint'(a_rec_total) >= 255) begin
+                $display("LOCKSTEP_RESULT: FAIL (mode B: side B is too far ahead of side A for its boundary ring)");
+                $finish;
+            end
+            // (the records of a group sit in consecutive ring slots, channel by channel: a channel 2 without a
+            // channel 1 would be filed one slot off)
+            if (b2_valid && !b1_valid) begin
+                $display("LOCKSTEP_RESULT: FAIL (side B retired on RVFI channel 2 without channel 1)");
+                $finish;
+            end
+            bnd_ring[b_rvfi_order[7:0]] = !b1_valid;
+            if (b1_valid) bnd_ring[b1_order[7:0]] = !b2_valid;
+            if (b2_valid) bnd_ring[b2_order[7:0]] = 1'b1;
+            b_pub = longint'(b_last_order) + 1;
+        end
+    assign a_bnd    = mode_b ? bnd_ring[a_rvfi_order[7:0]] : 1'b1;
+    // (=== : before reset side A's outputs are X under Icarus, and an X here would hold clk_a for good)
+    assign a_wait_b = mode_b && !rst && (a_rvfi_valid === 1'b1) && (longint'(a_rvfi_order) >= b_pub);
 
     // Side B being the pipelined core, its last stores may still be in the store buffer when it has pushed stop_at
     // records (it writes the bus after a store retires). It is halted at that boundary (b_stop_req, through its
@@ -563,6 +667,17 @@ module lockstep_tb #(
     longint intr_count_a;
     initial intr_count_a = 0;
     always @(posedge clk_a) if (!rst && a_rvfi_valid && a_rvfi_intr) intr_count_a = intr_count_a + 1;
+    // (O4) side B's retirements that were the second of a pair, shown in the PASS line: a two-wide run that never paired
+    // would pass as a one-wide one
+    longint pair_count_b;
+    initial pair_count_b = 0;
+    always @(posedge clk_b) if (!rst && b1_valid) pair_count_b = pair_count_b + 1;
+    // (W3) ... and those that were the third of a group of three, printed at the end when side B retires three a
+    // cycle: a three-wide run that never filled channel 2 would pass as a two-wide one
+    longint triple_count_b;
+    initial triple_count_b = 0;
+    always @(posedge clk_b) if (!rst && b2_valid) triple_count_b = triple_count_b + 1;
+    final if (B_PIPE && `QV_PIPE_COMMIT_W > 2) $display("LOCKSTEP_TRIPLES %0d", triple_count_b);
 
     // synchronous traps by cause (retirements flagged rvfi_trap that are not interrupt entries), side A:
     // shown in the PASS line so a stimulus that is meant to provoke page faults or access faults can be
@@ -574,7 +689,7 @@ module lockstep_tb #(
             trap_cause_cnt[a_cause[3:0]] = trap_cause_cnt[a_cause[3:0]] + 1;
 
     // ---------------- pacing: hold a side's clock once it's too far ahead or done ----------------
-    assign pace_a_hold = (a_rec_count >= `QV_LOCKSTEP_AHEAD_MAX) || (a_ev_count >= `QV_LOCKSTEP_EV_AHEAD_MAX) || a_stopped;
+    assign pace_a_hold = (a_rec_count >= `QV_LOCKSTEP_AHEAD_MAX) || (a_ev_count >= `QV_LOCKSTEP_EV_AHEAD_MAX) || a_stopped || a_wait_b;
     assign pace_b_hold = (b_rec_count >= `QV_LOCKSTEP_AHEAD_MAX) || (b_ev_count >= `QV_LOCKSTEP_EV_AHEAD_MAX) || b_stopped;
 
     // ---------------- image load, run control, final report ----------------
@@ -639,15 +754,15 @@ module lockstep_tb #(
                 end
                 check_final_state();
                 if (tohost_addr != 32'b0 && max_retire == 0)
-                    $display("LOCKSTEP_RESULT: PASS (%0d retirements matched, %0d interrupt entries, %0d debug events [entries: %0d ebreak %0d trigger %0d halt %0d step], traps [c1 %0d c2 %0d c3 %0d c4 %0d c5 %0d c6 %0d c7 %0d c8 %0d c9 %0d c11 %0d c12 %0d c13 %0d c15 %0d], tohost=%0h)",
-                             match_count, intr_count_a, ev_match_count, halt_cause_cnt[1], halt_cause_cnt[2], halt_cause_cnt[3], halt_cause_cnt[4],
+                    $display("LOCKSTEP_RESULT: PASS (%0d retirements matched, %0d interrupt entries, %0d paired, %0d debug events [entries: %0d ebreak %0d trigger %0d halt %0d step], traps [c1 %0d c2 %0d c3 %0d c4 %0d c5 %0d c6 %0d c7 %0d c8 %0d c9 %0d c11 %0d c12 %0d c13 %0d c15 %0d], tohost=%0h)",
+                             match_count, intr_count_a, pair_count_b, ev_match_count, halt_cause_cnt[1], halt_cause_cnt[2], halt_cause_cnt[3], halt_cause_cnt[4],
                              trap_cause_cnt[1], trap_cause_cnt[2], trap_cause_cnt[3], trap_cause_cnt[4], trap_cause_cnt[5], trap_cause_cnt[6],
                              trap_cause_cnt[7], trap_cause_cnt[8], trap_cause_cnt[9], trap_cause_cnt[11], trap_cause_cnt[12], trap_cause_cnt[13],
                              trap_cause_cnt[15],
                              side_a.mem0.sram0.memory[tohost_addr[31:3]]);
                 else
-                    $display("LOCKSTEP_RESULT: PASS (%0d retirements matched, %0d interrupt entries, %0d debug events [entries: %0d ebreak %0d trigger %0d halt %0d step], traps [c1 %0d c2 %0d c3 %0d c4 %0d c5 %0d c6 %0d c7 %0d c8 %0d c9 %0d c11 %0d c12 %0d c13 %0d c15 %0d], MAX_RETIRE reached)",
-                             match_count, intr_count_a, ev_match_count, halt_cause_cnt[1], halt_cause_cnt[2], halt_cause_cnt[3], halt_cause_cnt[4],
+                    $display("LOCKSTEP_RESULT: PASS (%0d retirements matched, %0d interrupt entries, %0d paired, %0d debug events [entries: %0d ebreak %0d trigger %0d halt %0d step], traps [c1 %0d c2 %0d c3 %0d c4 %0d c5 %0d c6 %0d c7 %0d c8 %0d c9 %0d c11 %0d c12 %0d c13 %0d c15 %0d], MAX_RETIRE reached)",
+                             match_count, intr_count_a, pair_count_b, ev_match_count, halt_cause_cnt[1], halt_cause_cnt[2], halt_cause_cnt[3], halt_cause_cnt[4],
                              trap_cause_cnt[1], trap_cause_cnt[2], trap_cause_cnt[3], trap_cause_cnt[4], trap_cause_cnt[5], trap_cause_cnt[6],
                              trap_cause_cnt[7], trap_cause_cnt[8], trap_cause_cnt[9], trap_cause_cnt[11], trap_cause_cnt[12], trap_cause_cnt[13],
                              trap_cause_cnt[15]);

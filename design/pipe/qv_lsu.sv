@@ -83,6 +83,8 @@
  * address; the bus, the PMP and RVFI's memory address use the physical one. A flush while the
  * translation is pending cancels it (cannot happen in the real core: flushes only come in the cycle
  * after a retirement, when nothing waits, but the formal harness drives it freely).
+ * An op can also come translated (i_req_xl, i_req_ppn: the load/store queue looked it up while it waited, O2c); it is
+ * taken in with xlated_q set, as if its own lookup had hit.
  * PROBE (P10b): before the op is the head, its translation is looked up already (o_xl_nowalk: the TLB only,
  * never a walk). A hit without a fault is taken into pa_q at once, so the access can start in its first head
  * cycle; a miss or a hit that faults leaves everything to the head, which looks up again (and walks). An SC is
@@ -105,13 +107,43 @@
  * held off while a drain beat is in flight (i_sb_beat) or decided in this cycle (i_sb_go), just as it is for
  * the walker's. o_load_near tells the buffer that a load that does not wait for it is among the oldest ROB
  * entries, so the drain yields to it.
+ *
+ * Early (O2, EARLY, with the load/store queue qv_lsq in front): an op that is translated, aligned, allowed by the
+ * PMP, inside the PMA window and not part of a Program Buffer run goes before it is the head, when the queue says
+ * no barrier is older (i_early): a plain load starts its bus access, a plain store is posted. Both complete like
+ * any other access; the queue keeps the result until the op retires. Everything else -- faults (and the order of
+ * their causes), atomics, the SC's reservation compare, MMIO, Program Buffer accesses, page walks -- still waits
+ * for the head. Ops still go through here one at a time and in order, so loads are performed in program order. A
+ * younger load waits for an older posted store to its dword exactly as for a buffered one: the queue's own match
+ * is part of i_sb_match. o_head_started stays "an access the head started": an early load that is in flight when
+ * an interrupt or a halt is taken is drained and done again later (it reads RAM, which has no side effects).
+ *
+ * The D$ inside the core (O5a, DC_EN, qv_dc beside this unit): a plain load from RAM that could start its access (at
+ * the head or early, translated, aligned, allowed, no store-buffer match) does not use the bus. When the D$ holds its
+ * dword it completes in that very cycle with the D$'s dword (done_dc); otherwise it asks the D$ for a refill
+ * (o_dc_fill_req) and waits in BUS (fill_q) for the D$'s answer (i_dc_fill), driving nothing on the bus itself. A flush
+ * or a kill during a refill drains it (the D$ finishes the line either way). A refill is a read of RAM, so it is not
+ * "an access the head started" (o_head_started). The unit's own writes to RAM that do not go through the store
+ * buffer (an SC, an AMO's write, a Program Buffer store, any store without the buffer) invalidate their line in the
+ * D$ in their response cycle (o_dc_inv); the buffer's writes update it (the core wires that).
+ *
+ * Handoff (O2b, HANDOFF): the next op is taken (o_take) in the cycle the last one completes on the bus or is posted,
+ * not a cycle later from IDLE, so a stream of loads keeps the bus busy. The completing op's result is written in that
+ * same cycle as always, from its own registers. A completion without the bus (a fault, a failed SC) does not hand
+ * off: it is the head's, and it either traps, which flushes everything younger, or retires next.
  */
 module qv_lsu #(
     parameter bit          SB_EN        = 1'b0,
     parameter logic [63:0] PMA_RAM_BASE = 64'h0,
     parameter logic [63:0] PMA_RAM_SIZE = 64'h0,     // 0: nothing is RAM, nothing is posted
-    parameter bit          PROBE        = 1'b0       // the translation is looked up before the head (P10b)
+    parameter bit          PROBE        = 1'b0,      // the translation is looked up before the head (P10b)
+    parameter bit          EARLY        = 1'b0,      // a plain RAM load or store goes before the head (O2)
+    parameter bit          EARLY_ST     = 1'b1,      // ... the stores too (EARLY 1, this 0: only the loads)
+    parameter bit          HANDOFF      = 1'b0,      // the next op is taken in the cycle the last one completes (O2b)
+    parameter bit          DC_EN        = 1'b0,      // a plain RAM load is answered by the D$ in the core (O5a)
+    parameter int          ROB_DEPTH    = qv_pkg::QV_ROB_DEPTH     // the ROB's size (its tags' wrap bit)
 ) (
+    input  logic [(1<<qv_pkg::QV_ROB_TAG_W)-1:0] i_kill_vec = '0,   // (O3) tags killed by a recovery at execute
     input  logic                             clk,
     input  logic                             rst,
     input  logic                             i_flush,
@@ -124,6 +156,9 @@ module qv_lsu #(
 
     input  logic                             i_head_valid,
     input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_head_tag,
+    input  logic                             i_early = 1'b0,      // (EARLY) no barrier is older than the held op
+    input  logic                             i_req_xl = 1'b0,     // (O2c) i_req comes translated (the queue looked it up) ...
+    input  logic [43:0]                      i_req_ppn = '0,      // ... to this physical page
 
     // LR/SC reservation, kept by commit
     input  logic                             i_res_valid,
@@ -184,7 +219,22 @@ module qv_lsu #(
     input  logic                             i_fetch_start = 1'b0,  // fetch's translated request starts its bus beat in this cycle: give way
     output logic [31:3]                      o_sb_addr,
     output logic                             o_load_near,
-    output logic                             o_in_bus      // an access is on the bus (registered state: no path to start)
+    output logic                             o_in_bus,     // an access is on the bus (registered state: no path to start)
+    output logic                             o_take,       // i_req is taken in this cycle
+    // (DC_EN) the D$ in the core: its lookup of o_sb_addr, its refill, and the unit's own writes past the buffer
+    input  logic                             i_dc_hit = 1'b0,
+    input  logic [63:0]                      i_dc_dat = 64'b0,
+    input  logic                             i_dc_busy = 1'b0,      // a refill holds the memory port
+    output logic                             o_dc_fill_req,
+    input  logic                             i_dc_fill = 1'b0,
+    input  logic [63:0]                      i_dc_fill_dat = 64'b0,
+    input  logic                             i_dc_fill_err = 1'b0,
+    output logic                             o_dc_inv,
+    // (W3c) for a second engine and its queue (see below)
+    output logic                             o_avail,
+    output logic                             o_pa_plain,
+    output logic                             o_port_want,
+    output logic                             o_drive
 );
     import qv_pkg::*;
 
@@ -213,7 +263,10 @@ module qv_lsu #(
     wire        req_misaligned = (req_size == 2'd1) ? req_addr[0]
                                : (req_size == 2'd2) ? (req_addr[1:0] != 2'd0)
                                : (req_size == 2'd3) ? (req_addr[2:0] != 3'd0) : 1'b0;
-    wire        accept      = (state_q == S_IDLE) && i_req.valid && !i_flush;
+    // (HANDOFF) the next op is taken in the cycle the last one completes on the bus or is posted (never after a
+    // completion without the bus: a fault or a failed SC is the head's, and a younger op is flushed with it)
+    wire        handoff;
+    wire        accept      = ((state_q == S_IDLE) || handoff) && i_req.valid && !i_flush;
 
     // ---------------- what the held op is ----------------
     wire lr_q      = atomic_q && (aop_q == QV_AMO_LR);
@@ -282,19 +335,41 @@ module qv_lsu #(
     wire sb_wait      = match_case ? i_sb_match : (!postable && !i_sb_empty);
     assign o_sb_addr  = pa[31:3];
 
-    wire post_done = at_head && !misaligned_q && !pmp_deny && pa_valid && postable;
-    wire start_raw = at_head && !misaligned_q && !pmp_deny && !sc_fail && pa_valid && !postable && !sb_wait;
-    wire start     = start_raw && !i_ptw_beat && !i_sb_beat && !i_sb_go && !i_fetch_start;
+    // (EARLY) a plain load from RAM, or a postable store, before the head: one that faults waits for the head
+    wire ram_ld    = pa_in_window && !store_q && !atomic_q && !i_pmp_bypass;
+    wire early     = EARLY && i_early && (state_q == S_WAIT_HEAD) && !at_head && !i_flush
+                     && (ram_ld || (EARLY_ST && postable));
+    // (O3) the held op is killed by a recovery at execute: never the head (that is older than the branch), so it
+    // waits or is an early load on the bus; it starts nothing (an access presented now could not be dropped), writes
+    // nothing back, leaves WAIT_HEAD, and a bus access drains
+    wire killed = ((state_q == S_WAIT_HEAD) || (state_q == S_BUS)) && i_kill_vec[tag_q];
+    wire go        = at_head || (early && !killed);
+    logic early_q;                         // the access on the bus was started early
+
+    wire post_done = go && !misaligned_q && !pmp_deny && pa_valid && postable;
+    // (DC_EN) a plain RAM load the D$ answers: a hit completes now, a miss asks for a refill (when the port is free)
+    wire dc_ld     = DC_EN && ram_ld;
+    wire dc_go     = go && dc_ld && !misaligned_q && !pmp_deny && pa_valid && !sb_wait;
+    wire done_dc   = dc_go && i_dc_hit && !i_dc_busy;
+    wire dc_miss   = dc_go && !i_dc_hit && !i_dc_busy && !i_ptw_beat && !i_sb_beat && !i_sb_go && !i_fetch_start;
+    logic fill_q;                          // (DC_EN) the op in BUS waits for the D$'s refill, not for the bus
+    wire start_raw = go && !misaligned_q && !pmp_deny && !sc_fail && pa_valid && !postable && !sb_wait && !dc_ld;
+    wire start     = start_raw && !i_ptw_beat && !i_sb_beat && !i_sb_go && !i_fetch_start && !i_dc_busy;
+    assign o_dc_fill_req = dc_miss;
 
     // a load that does not wait for the buffer, among the three oldest ROB entries (the tags carry a wrap bit,
-    // so the difference modulo the tag width is the distance): the drain yields to it
-    wire [QV_ROB_TAG_W-1:0] head_dist = tag_q - i_head_tag;
+    // so the difference modulo the ROB's pointer width is the distance): the drain yields to it
+    wire [QV_ROB_TAG_W-1:0] head_dist = qv_rob_dist(tag_q, i_head_tag, $clog2(ROB_DEPTH) + 1);
     assign o_load_near = (state_q == S_WAIT_HEAD) && i_head_valid && match_case && pa_valid && !i_sb_match
-                         && !misaligned_q && !pmp_deny && (head_dist <= QV_ROB_TAG_W'(2));
-    wire resp     = wb_mem_ack_i || wb_mem_err_i;
+                         && !misaligned_q && !pmp_deny && (head_dist <= QV_ROB_TAG_W'(2))
+                         && (!EARLY || i_early || head_dist == '0)        // (EARLY) one that may start now
+                         && !(dc_ld && i_dc_hit);                          // (DC_EN) a hit needs no port
+    wire bus_resp = wb_mem_ack_i || wb_mem_err_i;
+    wire resp     = fill_q ? i_dc_fill : bus_resp;               // (DC_EN) a refill's answer, else the bus's
+    wire rsp_err  = fill_q ? i_dc_fill_err : wb_mem_err_i;
     wire in_bus   = (state_q == S_BUS) || (state_q == S_DRAIN);
 
-    assign wb_mem_cyc_o  = (start || in_bus) && !resp;
+    assign wb_mem_cyc_o  = (start || (in_bus && !fill_q)) && !bus_resp;
     assign wb_mem_stb_o  = wb_mem_cyc_o;
     assign wb_mem_addr_o = {pa[31:3], 3'b000};
     assign wb_mem_sel_o  = sel_q;
@@ -307,19 +382,32 @@ module qv_lsu #(
     assign wb_mem_dat_o   = phase_wr_q ? amo_wdata : wdata_q;
 
     assign o_free         = (state_q == S_IDLE);
-    assign o_head_started = start || in_bus;
+    assign o_take         = accept;
+    assign o_head_started = (start && !early) || (in_bus && !early_q && !fill_q);   // a refill reads RAM: not one
     assign o_in_bus       = in_bus;
-    assign o_bus_busy     = start_raw || in_bus;           // the walker waits while this is high
+    assign o_bus_busy     = start_raw || dc_miss || in_bus;    // the walker waits while this is high
+    // (W3c) for the queue and the other engine: this engine could take an op now; it holds a plain RAM access whose
+    // physical address is known (o_sb_addr); it would use the port now, before any hold-off (so the other engine's
+    // hold reads no hold of this one's: no loop); it drives the port now (ack-free, for the port mux)
+    assign o_avail        = ((state_q == S_IDLE) || handoff) && !i_flush;
+    assign o_pa_plain     = ((state_q == S_WAIT_HEAD) || (state_q == S_BUS)) && pa_valid && pa_in_window && !atomic_q
+                            && !misaligned_q && !i_pmp_bypass;
+    assign o_port_want    = start_raw || (dc_go && !i_dc_hit && !i_dc_busy);
+    assign o_drive        = start || (in_bus && !fill_q);
 
     // A response in the start cycle can't happen (every slave answers a
     // cycle later at the earliest), so bus completion is only from BUS.
     // An AMO's first (read) response doesn't complete it: the write follows.
     wire amo_read_ack = (state_q == S_BUS) && amo_q && !phase_wr_q && wb_mem_ack_i && !wb_mem_err_i && !i_flush;
     wire done_bus     = (state_q == S_BUS) && resp && !amo_read_ack;
+    // (DC_EN) the unit's own write to RAM in its response cycle: the line goes from the D$
+    assign o_dc_inv   = DC_EN && done_bus && !fill_q && kind_wr && pa_in_window && !wb_mem_err_i;
     wire done_nobus   = at_head && (misaligned_q || pmp_deny || sc_fail || x_fault);   // trapped before the bus, or SC without its reservation
+    assign handoff    = HANDOFF && (done_bus || post_done || done_dc);
 
     // load data: shift the addressed bytes down, then extend
-    wire [63:0] shifted = wb_mem_dat_i >> {addr_q[2:0], 3'b000};
+    wire [63:0] rsp_dat = fill_q ? i_dc_fill_dat : done_dc ? i_dc_dat : wb_mem_dat_i;   // (DC_EN) the D$'s dword
+    wire [63:0] shifted = rsp_dat >> {addr_q[2:0], 3'b000};
     logic [63:0] load_value;
     always_comb begin
         case (size_q)
@@ -355,11 +443,12 @@ module qv_lsu #(
     wire sc_fail_done = at_head && sc_fail && !misaligned_q && !pmp_deny; // SC without its reservation: rd = 1
     always_comb begin
         o_wb       = '0;
-        o_wb.valid = done_bus || done_nobus || post_done;
+        o_wb.valid = done_bus || done_nobus || post_done || done_dc;
+        if (killed) o_wb.valid = 1'b0;
         o_wb.tag   = tag_q;
         if (sc_fail_done)                             o_wb.value = 64'd1;
-        else if (done_bus && !wb_mem_err_i && amo_q)  o_wb.value = old_q;
-        else if (done_bus && !wb_mem_err_i && kind_rd && !sc_q) o_wb.value = load_value;
+        else if (done_bus && !rsp_err && amo_q)  o_wb.value = old_q;
+        else if ((done_dc || (done_bus && !rsp_err)) && kind_rd && !sc_q) o_wb.value = load_value;
         else                                          o_wb.value = 64'b0;
     end
 
@@ -368,9 +457,12 @@ module qv_lsu #(
             state_q    <= S_IDLE;
             phase_wr_q <= 1'b0;
             xlated_q   <= 1'b0;
+            early_q    <= 1'b0;
+            fill_q     <= 1'b0;
             o_res      <= '0;
         end else begin
-            case (state_q)
+            // a handoff takes the IDLE arm (the new op), in place of the arm that would end the old one in IDLE
+            case ((handoff && accept) ? S_IDLE : state_q)
                 S_IDLE: if (accept) begin
                     state_q      <= S_WAIT_HEAD;
                     tag_q        <= i_req.tag;
@@ -385,12 +477,16 @@ module qv_lsu #(
                     atomic_q     <= req_atomic;
                     aop_q        <= qv_amo_op_e'(i_req.op[3:0]);
                     phase_wr_q   <= 1'b0;
-                    xlated_q     <= 1'b0;
+                    xlated_q     <= i_req_xl;
+                    if (i_req_xl) pa_q <= {8'b0, i_req_ppn, req_addr[11:0]};
+                    early_q      <= 1'b0;
+                    fill_q       <= 1'b0;
                 end
                 S_WAIT_HEAD: begin
                     if (i_flush)         state_q <= S_IDLE;
-                    else if (start)      state_q <= S_BUS;
-                    else if (done_nobus || post_done) state_q <= S_IDLE;
+                    else if (start)      begin state_q <= S_BUS; early_q <= early; end
+                    else if (dc_miss)    begin state_q <= S_BUS; early_q <= early; fill_q <= 1'b1; end
+                    else if (done_nobus || post_done || done_dc) state_q <= S_IDLE;
                     else if (x_ok) begin                      // translated: the physical address, checked and used from the next cycle
                         pa_q     <= {8'b0, i_xl_ppn, addr_q[11:0]};
                         xlated_q <= 1'b1;
@@ -402,19 +498,24 @@ module qv_lsu #(
                         old_q      <= load_value;
                     end else if (resp) begin
                         state_q <= S_IDLE;
+                        fill_q  <= 1'b0;
                     end else if (i_flush) begin
                         state_q <= S_DRAIN;
                     end
                 end
-                S_DRAIN: if (resp) state_q <= S_IDLE;
+                S_DRAIN: if (resp) begin state_q <= S_IDLE; fill_q <= 1'b0; end
                 default: state_q <= S_IDLE;
             endcase
+            if (killed && !(handoff && accept)) begin
+                if (state_q == S_WAIT_HEAD)  state_q <= S_IDLE;
+                else if (!resp)              state_q <= S_DRAIN;
+            end
 
-            if (done_bus || done_nobus || post_done) begin
+            if (done_bus || done_nobus || post_done || done_dc) begin
                 o_res        <= '0;
                 // an SC without its reservation did nothing: no fields at all
                 if (!sc_fail_done) begin
-                    o_res.xcpt      <= done_nobus || (done_bus && wb_mem_err_i);
+                    o_res.xcpt      <= done_nobus || (done_bus && rsp_err);
                     o_res.posted    <= post_done;
                     // misaligned: 4/6; a page fault from the translation: 13 (load, LR) or 15 (store, SC, AMO); a PMP
                     // denial, a failed PTE read or a bus error: 5/7 (stores, SC, LR, AMOs: the odd ones)
@@ -427,7 +528,7 @@ module qv_lsu #(
                     o_res.mem_rmask <= kind_rd ? sel_q : 8'b0;
                     o_res.mem_wmask <= kind_wr ? sel_q : 8'b0;
                     o_res.mem_rdata <= (done_bus && amo_q && phase_wr_q) ? old_q
-                                     : done_bus ? wb_mem_dat_i : 64'b0;
+                                     : (done_bus || done_dc) ? rsp_dat : 64'b0;
                     o_res.mem_wdata <= (amo_q && phase_wr_q) ? amo_wdata : wdata_q;
                 end
             end
