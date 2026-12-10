@@ -23,7 +23,7 @@ base: smtbmc boolector
 opwg: smtbmc bitwuzla
 
 [script]
-plugin -i /home/potato/yosys-slang-src/build/slang.so
+plugin -i slang
 base: read_slang --single-unit -D QV_ROB_MAX=8 qv_pkg.sv qv_pmp.sv qv_lsq.sv qv_lsu.sv lsq_props.sv --top lsq_props
 opwg: read_slang --single-unit -D QV_ROB_MAX=8 -D LSQ_OPW qv_pkg.sv qv_pmp.sv qv_lsq.sv qv_lsu.sv lsq_props.sv --top lsq_props
 prep -top lsq_props

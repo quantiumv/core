@@ -17,7 +17,7 @@ cover: depth 30
 smtbmc boolector
 
 [script]
-plugin -i /home/potato/yosys-slang-src/build/slang.so
+plugin -i slang
 read_slang --single-unit -D QV_ROB_MAX=8 qv_pkg.sv qv_pmp.sv qv_pte.sv qv_ptw.sv ptw_props.sv --top ptw_props
 prep -top ptw_props
 

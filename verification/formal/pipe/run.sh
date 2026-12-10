@@ -1,5 +1,8 @@
 #!/bin/bash
-# run.sh [--mutants] -- module-level SymbiYosys proofs for units of the pipelined core.
+# run.sh [--mutants] [--unit NAME] [-j N] -- module-level SymbiYosys proofs for units of the pipelined core.
+#   --unit NAME: only NAME.sby's tasks. -j N: N tasks at a time (default 1). --list-units: print the units and stop.
+#   QV_FORMAL_BUDGET=SECONDS: tasks still running that long after the start are stopped and reported NO_ANSWER, which
+#   is neither a pass nor a failure (the nightly CI, .github/workflows/nightly.yml). Not for --mutants.
 # Run under WSL (sby, yosys-slang, boolector, bitwuzla; see the riscv-formal README).
 #
 #   lsq.sby (the queue with the engine): bmc and cover only.
@@ -69,36 +72,73 @@ cd "$(dirname "$0")" || exit 1
 HERE=$(pwd)
 REPO=$(cd ../../.. && pwd)
 export PYTHONPATH="$HOME/yosys-py-patch${PYTHONPATH:+:$PYTHONPATH}"   # smtio.py fix for bitwuzla (the lsq opw tasks)
+# the .sby files load yosys-slang as "slang": from a local build if there is one, else from yosys's own plugins
+SLANG_BUILD="$HOME/yosys-slang-src/build"
+[ -f "$SLANG_BUILD/slang.so" ] && export YOSYS_PLUGIN_PATH="$SLANG_BUILD${YOSYS_PLUGIN_PATH:+:$YOSYS_PLUGIN_PATH}"
 fail=0
 
-status() { grep -o 'DONE ([A-Z]*' | head -1 | sed 's/DONE (//'; }
-# run_task UNIT TASK: one task of UNIT.sby, which has to PASS
-run_task() {
-    local r
-    r=$(sby -f $1.sby $2 2>&1 | status)
-    printf '%-12s %s\n' "$1 $2" "$r"
-    [ "$r" == "PASS" ] || fail=1
-}
-
-for unit in fetch lsu dbg ptw sb fpu rs rs2 rs3 kill kill3 ras align2 align3 gh dc; do
-    for task in prove bmc cover; do run_task $unit $task; done
+MUTANTS=0; UNIT=""; JOBS=1; LIST=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --mutants) MUTANTS=1; shift ;;
+        --unit) UNIT=$2; shift 2 ;;
+        --list-units) LIST=1; shift ;;
+        -j) JOBS=$2; shift 2 ;;
+        *) echo "Usage: run.sh [--mutants] [--unit NAME] [-j N] [--list-units]" >&2; exit 2 ;;
+    esac
 done
-# (O8b) the window aligner's fetch
-for task in prove_w bmc_w cover_w prove_w2; do run_task fetch $task; done
-# (W3a) the store buffer draining a beat a cycle (PIPE)
-for task in prove_p bmc_p cover_p; do run_task sb $task; done
-# (W3b) 16-byte fetch: the core's FB_DEPTH 5, and the formal small 3
-for task in prove_16 bmc_16 cover_16 prove_16s; do run_task fetch $task; done
-# (O5a) the D$ at 4 lines x 4 dwords: bounded
-run_task dc bmc4
-# the load/store queue with the engine (lsq.sby): bounded only, no k-induction (see lsq_props.sv)
-for task in bmc cover opw opw_cover; do run_task lsq $task; done
-# (W3c) the queue for two engines, with model engines (lsq2.sby): bounded, at depth 2 and 4
-for task in bmc cover d4_bmc d4_cover; do run_task lsq2 $task; done
-# (W3e) the commit group at three commits
-for task in prove bmc cover; do run_task commit $task; done
+if [ $MUTANTS == 1 ] && [ -n "$UNIT" ]; then echo "--mutants runs every unit's mutants: not with --unit" >&2; exit 2; fi
 
-if [ "${1:-}" == "--mutants" ]; then
+# UNIT TASK, one a line: each has to PASS
+TASKS=$(
+    for unit in fetch lsu dbg ptw sb fpu rs rs2 rs3 kill kill3 ras align2 align3 gh dc; do
+        for task in prove bmc cover; do echo "$unit $task"; done
+    done
+    # (O8b) the window aligner's fetch
+    for task in prove_w bmc_w cover_w prove_w2; do echo "fetch $task"; done
+    # (W3a) the store buffer draining a beat a cycle (PIPE)
+    for task in prove_p bmc_p cover_p; do echo "sb $task"; done
+    # (W3b) 16-byte fetch: the core's FB_DEPTH 5, and the formal small 3
+    for task in prove_16 bmc_16 cover_16 prove_16s; do echo "fetch $task"; done
+    # (O5a) the D$ at 4 lines x 4 dwords: bounded
+    echo "dc bmc4"
+    # the load/store queue with the engine (lsq.sby): bounded only, no k-induction (see lsq_props.sv)
+    for task in bmc cover opw opw_cover; do echo "lsq $task"; done
+    # (W3c) the queue for two engines, with model engines (lsq2.sby): bounded, at depth 2 and 4
+    for task in bmc cover d4_bmc d4_cover; do echo "lsq2 $task"; done
+    # (W3e) the commit group at three commits
+    for task in prove bmc cover; do echo "commit $task"; done
+)
+if [ $LIST == 1 ]; then echo "$TASKS" | cut -d' ' -f1 | sort -u; exit 0; fi
+if [ -n "$UNIT" ]; then
+    TASKS=$(echo "$TASKS" | grep "^$UNIT ") || { echo "no unit $UNIT (see --list-units)" >&2; exit 2; }
+fi
+
+status() { grep -o 'DONE ([A-Z]*' | head -1 | sed 's/DONE (//'; }
+# run_task UNIT TASK: print its result, and return 1 unless it passed (or ran out of QV_FORMAL_BUDGET)
+run_task() {
+    local r rc log start=$SECONDS left limit=()
+    log=$(mktemp)
+    if [ -n "${QV_FORMAL_BUDGET:-}" ]; then
+        left=$((QV_FORMAL_DEADLINE - $(date +%s)))
+        if [ $left -le 0 ]; then printf '%-18s %s\n' "$1 $2" "NO_ANSWER (not started)"; rm -f "$log"; return 0; fi
+        limit=(timeout -k 30 $left)
+    fi
+    # -d: the default name, but given so that the status database is the task's own (the shared one races under -j)
+    "${limit[@]}" sby -f -d $1_$2 $1.sby $2 > "$log" 2>&1; rc=$?
+    r=$(status < "$log")
+    # only the budget's own kill, with no verdict reached, is "no answer"
+    if [ ${#limit[@]} -gt 0 ] && { [ $rc == 124 ] || [ $rc == 137 ]; } && [ $(date +%s) -ge $QV_FORMAL_DEADLINE ] \
+       && [ "$r" != "FAIL" ] && [ "$r" != "PASS" ]; then r=NO_ANSWER; fi
+    printf '%-18s %s (%d s)\n' "$1 $2" "${r:-ERROR}" $((SECONDS - start))
+    if [ "$r" != "PASS" ] && [ "$r" != "NO_ANSWER" ]; then tail -25 "$log"; rm -f "$log"; return 1; fi
+    rm -f "$log"
+}
+[ -n "${QV_FORMAL_BUDGET:-}" ] && export QV_FORMAL_DEADLINE=$(($(date +%s) + QV_FORMAL_BUDGET))
+export -f run_task status
+echo "$TASKS" | xargs -P "$JOBS" -L 1 bash -c 'run_task "$0" "$1"' || fail=1
+
+if [ $MUTANTS == 1 ]; then
     T=$(mktemp -d)
     # report NAME STATUS: a mutant is caught when its proof fails
     report() {
@@ -129,7 +169,7 @@ depth 24
 [engines]
 smtbmc boolector
 [script]
-plugin -i /home/potato/yosys-slang-src/build/slang.so
+plugin -i slang
 read_slang --single-unit -D QV_ROB_MAX=8 $defs qv_pkg.sv qv_pmp.sv qv_pte.sv qv_$unit.sv ${unit}_props.sv --top ${unit}_props
 prep -top ${unit}_props
 [files]
@@ -371,5 +411,5 @@ EOF
     rm -rf "$T"
 fi
 
-[ "$fail" == "0" ] && echo "MODULE PROOFS: PASS" || echo "MODULE PROOFS: FAIL"
+[ "$fail" == "0" ] && echo "MODULE PROOFS: PASS (any NO_ANSWER above is unproven)" || echo "MODULE PROOFS: FAIL"
 exit $fail

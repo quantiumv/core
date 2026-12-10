@@ -17,7 +17,7 @@ cover: depth 16
 smtbmc boolector
 
 [script]
-plugin -i /home/potato/yosys-slang-src/build/slang.so
+plugin -i slang
 read_slang --single-unit qv_gshare.sv gh_props.sv --top gh_props
 prep -top gh_props
 
