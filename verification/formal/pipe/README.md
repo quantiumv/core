@@ -9,6 +9,10 @@ verification/formal/pipe/run.sh            # proofs
 verification/formal/pipe/run.sh --mutants  # plus: known-bad versions must fail
 ```
 
+`--unit NAME` runs one unit, `-j N` runs N tasks at a time. Every night GitHub runs all of them on `dev`
+(`.github/workflows/nightly.yml`), one job per unit. A task with no result after 5.5 hours shows as `NO_ANSWER`: a
+warning, neither a pass nor a failure.
+
 Each unit has three tasks:
 - `prove`: k-induction, so the property holds at every depth;
 - `bmc`: a deep cross-check;

@@ -70,6 +70,8 @@ commit in program order. Loads and stores start in program order among themselve
 | `make act` | Runs the official RISC-V architecture tests |
 | `make openocd-smoke` | Tests debugging over JTAG (needs Verilator and OpenOCD) |
 
+Lint and the formal proofs of the individual units also run on GitHub every night.
+
 Detailed results: [verification](verification/pipe/README.md),
 [performance](verification/perf/README.md),
 [formal](verification/riscv-formal/quantiumv_pipe/README.md).
