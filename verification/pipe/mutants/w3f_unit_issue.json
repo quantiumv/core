@@ -1,0 +1,122 @@
+{
+ "dut": "design/pipe/qv_issue.sv",
+ "tb": "design/pipe/qv_dispatch2_tb.sv",
+ "files": [
+  "design/alu.sv",
+  "design/register_file.sv",
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_exu_alu.sv",
+  "design/pipe/qv_rob.sv",
+  "design/pipe/qv_rs.sv",
+  "design/pipe/qv_issue.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_dispatch2_tb.ALU_PORTS=2",
+  "-Pqv_dispatch2_tb.DISPATCH_W=3",
+  "-Pqv_dispatch2_tb.COMMIT_W=3",
+  "-Pqv_dispatch2_tb.CSR_LATE=1",
+  "-Pqv_dispatch2_tb.SEED=15"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "slot 2 does not see slot 1's write (R5)",
+   "old": "    wire r1_h1   = i_uop2.rs1_used && (i_uop2.rs1_fp ? s1_wr_f : s1_wr_x) && (i_uop2.rs1 == i_uop1.rd);",
+   "new": "    wire r1_h1   = 1'b0;"
+  },
+  {
+   "name": "slot 2 does not see slot 0's write (R5)",
+   "old": "    wire r2_h0   = i_uop2.rs2_used && (i_uop2.rs2_fp ? s0_wr_f : s0_wr_x) && (i_uop2.rs2 == i_uop.rd);",
+   "new": "    wire r2_h0   = 1'b0;"
+  },
+  {
+   "name": "the older writer wins over the younger",
+   "old": "    wire [QV_ROB_TAG_W-1:0] r1_tag  = r1_h1 ? i_alloc_tag1 : r1_h0 ? i_alloc_tag",
+   "new": "    wire [QV_ROB_TAG_W-1:0] r1_tag  = r1_h0 ? i_alloc_tag : r1_h1 ? i_alloc_tag1"
+  },
+  {
+   "name": "an older slot's result is ready in its own dispatch cycle",
+   "old": "            if (r1_hit)                                             a2_ready = 1'b0;\n",
+   "new": ""
+  },
+  {
+   "name": "slot 2 reads slot 1's register port",
+   "old": "    wire [63:0]             s2_r1   = i_uop2.rs1_fp ? i_frs1_data : i_rs1c_data;",
+   "new": "    wire [63:0]             s2_r1   = i_uop2.rs1_fp ? i_frs1_data : i_rs1b_data;"
+  },
+  {
+   "name": "slot 2's second source looks up its first",
+   "old": "    assign o_lookup7_tag = r2_tag;",
+   "new": "    assign o_lookup7_tag = r1_tag;"
+  },
+  {
+   "name": "a group of three without room for three",
+   "old": "    wire trip_ok = (DISPATCH_W > 2) && i_uop2_valid && o_issue2 && i_alloc_ready3 && !SERIALIZE",
+   "new": "    wire trip_ok = (DISPATCH_W > 2) && i_uop2_valid && o_issue2 && !SERIALIZE"
+  },
+  {
+   "name": "slot 2 dispatches without slot 1",
+   "old": "    wire trip_ok = (DISPATCH_W > 2) && i_uop2_valid && o_issue2 && i_alloc_ready3 && !SERIALIZE",
+   "new": "    wire trip_ok = (DISPATCH_W > 2) && i_uop2_valid && o_issue && i_alloc_ready3 && !SERIALIZE"
+  },
+  {
+   "name": "an alone class in slot 2",
+   "old": "                && !alone(i_uop2) && !(to_lsu2 && m2_2nd && !MEM2)",
+   "new": "                && !(to_lsu2 && m2_2nd && !MEM2)"
+  },
+  {
+   "name": "the station's room for slot 2 ignores the older pushes",
+   "old": "    wire rs_ok2  = (n_rs_old == 2'd2) ? rs_room3 : (n_rs_old == 2'd1) ? rs_room2 : rs_room;",
+   "new": "    wire rs_ok2  = rs_room;"
+  },
+  {
+   "name": "slot 2 takes port 0 that slot 1 has",
+   "old": "    wire p0_ok2  = !rs_sel_ab && !s0_p0 && !s1_p0;",
+   "new": "    wire p0_ok2  = !rs_sel_ab && !s0_p0;"
+  },
+  {
+   "name": "slot 2 takes port 1 that slot 0 has",
+   "old": "    wire p1_ok2  = (ALU_PORTS > 1) && plain2 && !rs_sel_p1 && !s0_p1 && !s1_p1;",
+   "new": "    wire p1_ok2  = (ALU_PORTS > 1) && plain2 && !rs_sel_p1 && !s1_p1;"
+  },
+  {
+   "name": "a multiply on port 1 from slot 2",
+   "old": "    wire plain2  = !to_bru2 && !to_lsu2 && !to_fpu2 && !qv_is_mul(i_uop2.alu_op);",
+   "new": "    wire plain2  = !to_bru2 && !to_lsu2 && !to_fpu2;"
+  },
+  {
+   "name": "slot 2's claim is not made",
+   "old": "            if (o_issue3 && i_uop2.rd_wen && i_uop2.rd != 5'd0 && !i_uop2.rd_fp) begin",
+   "new": "            if (1'b0 && o_issue3 && i_uop2.rd_wen && i_uop2.rd != 5'd0 && !i_uop2.rd_fp) begin"
+  },
+  {
+   "name": "slot 2's claim has slot 1's tag",
+   "old": "                prod_tag_q[i_uop2.rd]  <= i_alloc_tag2;",
+   "new": "                prod_tag_q[i_uop2.rd]  <= i_alloc_tag1;"
+  },
+  {
+   "name": "slot 2's station entry has slot 1's tag",
+   "old": "                pe2.tag       = i_alloc_tag2;",
+   "new": "                pe2.tag       = i_alloc_tag1;"
+  },
+  {
+   "name": "slot 2's request has slot 1's tag",
+   "old": "        req2.tag     = i_alloc_tag2;",
+   "new": "        req2.tag     = i_alloc_tag1;"
+  },
+  {
+   "name": "slot 2's allocation has slot 1's pc",
+   "old": "    assign o_alloc3_pc      = i_uop2.pc;",
+   "new": "    assign o_alloc3_pc      = i_uop1.pc;"
+  }
+ ]
+}

@@ -11,6 +11,12 @@
  * wraparound -- including reusing an index whose previous occupant
  * completed -- the mispredict next-pc override, and flush. Run at
  * ROB_DEPTH=8, 4 and 2.
+ *
+ * (O3) Kills: the tail goes back to the entry after the branch, the kill
+ * vector marks exactly the younger tags at every position of the pointers
+ * (across the wrap too), an allocation in the kill cycle is dropped, the
+ * branch may retire in its kill cycle, a flush beats a kill, and a
+ * mispredict written back as recovered is marked so.
  */
 module qv_rob_tb #(
     parameter int ROB_DEPTH = 8
@@ -32,7 +38,6 @@ module qv_rob_tb #(
     logic [31:0]             alloc_raw;
     logic [4:0]              alloc_rd;
     logic                    alloc_rd_wen;
-    rvfi_shadow_t            alloc_shadow, head_shadow;
     rob_ctrl_t               alloc_ctrl, head_ctrl;
     logic [QV_ROB_TAG_W-1:0] alloc_tag, head_tag;
     logic                    alloc_ready, empty;
@@ -42,19 +47,54 @@ module qv_rob_tb #(
     logic [63:0]             l1_value, l2_value;
     logic                    head_valid;
     rob_entry_t              head;
-    logic                    pop = 1'b0;
+    logic                    pop = 1'b0, pop2 = 1'b0;
+    logic                    head1_valid;            // O4: the entry behind the head
+    rob_entry_t              head1;
+    logic [QV_ROB_TAG_W-1:0] head1_tag;
+    rob_ctrl_t               head1_ctrl;
+    logic                    pop3 = 1'b0;            // W3e: the entry two behind the head, a third pop
+    // W3f: the second and third allocations of a cycle, and the third uop's lookups
+    logic                    alloc2_valid = 1'b0, alloc3_valid = 1'b0;
+    logic [63:0]             alloc2_pc, alloc3_pc, alloc2_next_pc, alloc3_next_pc;
+    logic [31:0]             alloc2_raw, alloc3_raw;
+    logic [4:0]              alloc2_rd, alloc3_rd;
+    logic                    alloc2_rd_wen, alloc3_rd_wen;
+    rob_ctrl_t               alloc2_ctrl, alloc3_ctrl;
+    logic [QV_ROB_TAG_W-1:0] alloc_tag1, alloc_tag2, l6_tag = '0, l7_tag = '0;
+    logic                    alloc_ready2, alloc_ready3, l6_complete, l7_complete;
+    logic [63:0]             l6_value, l7_value;
+    logic                    head2_valid;
+    rob_entry_t              head2;
+    logic [QV_ROB_TAG_W-1:0] head2_tag;
+    rob_ctrl_t               head2_ctrl;
+    logic                    kill = 1'b0, wb_recover = 1'b0;       // O3
+    logic [QV_ROB_TAG_W-1:0] kill_tag = '0;
+    logic [(1<<QV_ROB_TAG_W)-1:0] kill_vec;
 
     qv_rob #(.ROB_DEPTH(ROB_DEPTH)) dut (
         .clk(clk), .rst(rst), .i_flush(flush),
         .i_alloc_valid(alloc_valid), .i_alloc_pc(alloc_pc), .i_alloc_raw(alloc_raw),
         .i_alloc_rd(alloc_rd), .i_alloc_rd_wen(alloc_rd_wen), .i_alloc_next_pc(alloc_next_pc),
-        .i_alloc_shadow(alloc_shadow), .i_alloc_ctrl(alloc_ctrl),
+        .i_alloc_ctrl(alloc_ctrl),
+        .i_alloc2_valid(alloc2_valid), .i_alloc2_pc(alloc2_pc), .i_alloc2_raw(alloc2_raw), .i_alloc2_rd(alloc2_rd),
+        .i_alloc2_rd_wen(alloc2_rd_wen), .i_alloc2_next_pc(alloc2_next_pc), .i_alloc2_ctrl(alloc2_ctrl),
+        .o_alloc_tag1(alloc_tag1), .o_alloc_ready2(alloc_ready2),
+        .i_alloc3_valid(alloc3_valid), .i_alloc3_pc(alloc3_pc), .i_alloc3_raw(alloc3_raw), .i_alloc3_rd(alloc3_rd),
+        .i_alloc3_rd_wen(alloc3_rd_wen), .i_alloc3_next_pc(alloc3_next_pc), .i_alloc3_ctrl(alloc3_ctrl),
+        .o_alloc_tag2(alloc_tag2), .o_alloc_ready3(alloc_ready3),
+        .i_lookup6_tag(l6_tag), .o_lookup6_complete(l6_complete), .o_lookup6_value(l6_value),
+        .i_lookup7_tag(l7_tag), .o_lookup7_complete(l7_complete), .o_lookup7_value(l7_value),
         .o_alloc_tag(alloc_tag), .o_alloc_ready(alloc_ready),
         .o_empty(empty), .i_wb(wb), .i_wb2(wb2), .i_wb3(wb3),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
         .o_head_valid(head_valid), .o_head_entry(head), .o_head_tag(head_tag),
-        .o_head_shadow(head_shadow), .o_head_ctrl(head_ctrl), .i_commit_pop(pop)
+        .o_head_ctrl(head_ctrl), .i_commit_pop(pop),
+        .o_head1_valid(head1_valid), .o_head1_entry(head1), .o_head1_tag(head1_tag), .o_head1_ctrl(head1_ctrl),
+        .i_commit_pop2(pop2),
+        .o_head2_valid(head2_valid), .o_head2_entry(head2), .o_head2_tag(head2_tag), .o_head2_ctrl(head2_ctrl),
+        .i_commit_pop3(pop3),
+        .i_kill(kill), .i_kill_tag(kill_tag), .o_kill_vec(kill_vec), .i_wb_recover(wb_recover)
     );
 
     // Entry n's fields are a pure function of n, so any slot can be
@@ -62,7 +102,7 @@ module qv_rob_tb #(
     function automatic logic [63:0] val_of(input int n); return 64'hA000_0000_0000_0000 + 64'(n * 17); endfunction
 
     int seq = 0;   // allocation sequence number
-    logic [QV_ROB_TAG_W-1:0] tag_of [0:255];
+    logic [QV_ROB_TAG_W-1:0] tag_of [0:8*ROB_DEPTH+255];    // (O7) enough for every phase at any depth
 
     task automatic do_alloc();
         @(negedge clk);
@@ -72,19 +112,52 @@ module qv_rob_tb #(
         alloc_raw    = 32'h5000_0000 + 32'(seq);
         alloc_rd     = 5'(seq % 31 + 1);
         alloc_rd_wen = seq[0];
-        alloc_shadow = '0;
-        alloc_shadow.rs1_addr  = 5'(seq % 7);
-        alloc_shadow.rs1_rdata = 64'(seq) << 8;
         alloc_ctrl = '0;
         alloc_ctrl.csr_addr  = 12'(seq * 37);
         alloc_ctrl.serialize = seq[1];
         alloc_ctrl.cause     = 4'(seq);
+        alloc_ctrl.rvfi_rs1  = 5'(seq % 7);
+        alloc_ctrl.rvfi_rs2  = 5'(seq % 11);
         #1;
         tag_of[seq] = alloc_tag;
         @(posedge clk);
         #1;
         alloc_valid = 1'b0;
         seq++;
+    endtask
+
+    // (W3f) the entry fields of number n, as do_alloc makes them
+    function automatic rob_ctrl_t ctrl_of(input int n);
+        rob_ctrl_t c;
+        c = '0;
+        c.csr_addr  = 12'(n * 37);
+        c.serialize = n[1];
+        c.cause     = 4'(n);
+        c.rvfi_rs1  = 5'(n % 7);
+        c.rvfi_rs2  = 5'(n % 11);
+        return c;
+    endfunction
+    // allocate k (1 to 3) in one cycle, as a dispatch group does (each slot only with the ones before it)
+    task automatic do_alloc_n(input int k);
+        @(negedge clk);
+        alloc_valid  = 1'b1;
+        alloc_pc     = 64'h1000 + 64'(4 * seq);       alloc_next_pc  = 64'h1004 + 64'(4 * seq);
+        alloc_raw    = 32'h5000_0000 + 32'(seq);       alloc_rd       = 5'(seq % 31 + 1);
+        alloc_rd_wen = seq[0];                          alloc_ctrl     = ctrl_of(seq);
+        alloc2_valid = k >= 2;
+        alloc2_pc    = 64'h1000 + 64'(4 * (seq + 1)); alloc2_next_pc = 64'h1004 + 64'(4 * (seq + 1));
+        alloc2_raw   = 32'h5000_0000 + 32'(seq + 1);   alloc2_rd      = 5'((seq + 1) % 31 + 1);
+        alloc2_rd_wen= (seq + 1) % 2 == 1;              alloc2_ctrl    = ctrl_of(seq + 1);
+        alloc3_valid = k >= 3;
+        alloc3_pc    = 64'h1000 + 64'(4 * (seq + 2)); alloc3_next_pc = 64'h1004 + 64'(4 * (seq + 2));
+        alloc3_raw   = 32'h5000_0000 + 32'(seq + 2);   alloc3_rd      = 5'((seq + 2) % 31 + 1);
+        alloc3_rd_wen= (seq + 2) % 2 == 1;              alloc3_ctrl    = ctrl_of(seq + 2);
+        #1;
+        tag_of[seq] = alloc_tag; tag_of[seq + 1] = alloc_tag1; tag_of[seq + 2] = alloc_tag2;
+        @(posedge clk);
+        #1;
+        alloc_valid = 1'b0; alloc2_valid = 1'b0; alloc3_valid = 1'b0;
+        seq += k;
     endtask
 
     task automatic do_complete(input int n);
@@ -121,9 +194,9 @@ module qv_rob_tb #(
         check($sformatf("%s: head %0d rd", tag, n), {59'b0, head.rd}, 64'(n % 31 + 1));
         check($sformatf("%s: head %0d rd_wen", tag, n), {63'b0, head.rd_wen}, 64'(n % 2));
         check($sformatf("%s: head %0d value", tag, n), head.value, val_of(n));
-        check($sformatf("%s: head %0d shadow rs1_addr", tag, n), {59'b0, head_shadow.rs1_addr}, 64'(n % 7));
-        check($sformatf("%s: head %0d shadow rs1_rdata", tag, n), head_shadow.rs1_rdata, 64'(n) << 8);
-        check($sformatf("%s: head %0d ctrl csr_addr", tag, n), {52'b0, head_ctrl.csr_addr}, 64'(12'(n * 37)));
+        check($sformatf("%s: head %0d ctrl rvfi_rs1", tag, n), {59'b0, head_ctrl.rvfi_rs1}, 64'(n % 7));
+        check($sformatf("%s: head %0d ctrl rvfi_rs2", tag, n), {59'b0, head_ctrl.rvfi_rs2}, 64'(n % 11));
+        check($sformatf("%s: head %0d ctrl csr_addr", tag, n), {52'b0, head_ctrl.csr_addr}, {52'b0, 12'(n * 37)});
         check($sformatf("%s: head %0d ctrl serialize", tag, n), {63'b0, head_ctrl.serialize}, 64'((n >> 1) & 1));
         check($sformatf("%s: head %0d ctrl cause", tag, n), {60'b0, head_ctrl.cause}, 64'(n % 16));
         @(negedge clk);
@@ -330,6 +403,207 @@ module qv_rob_tb #(
         check("post-flush: head valid", {63'b0, head_valid}, 64'd1);
         check("post-flush: head not complete", {63'b0, head.complete}, 64'd0);
         check("post-flush: head is the new entry", head.pc, 64'h1000 + 64'(4 * (seq - 1)));
+
+        // ---- O4: the entry behind the head, and two pops in one cycle ----
+        check("one entry: nothing behind the head", {63'b0, head1_valid}, 64'd0);
+        do_complete(seq - 1);
+        @(negedge clk); pop = 1'b1; pop2 = 1'b1; @(posedge clk); #1; pop = 1'b0; pop2 = 1'b0;   // a second pop alone
+        check("a second pop with one entry pops one", {63'b0, empty}, 64'd1);
+        base = seq;
+        do_alloc(); do_alloc();
+        #1;
+        check("two entries: one behind the head", {63'b0, head1_valid}, 64'd1);
+        check("behind the head: its tag", {60'b0, head1_tag}, {60'b0, tag_of[base + 1]});
+        check("behind the head: its pc", head1.pc, 64'h1000 + 64'(4 * (base + 1)));
+        check("behind the head: its raw", {32'b0, head1.raw}, 64'h5000_0000 + 64'(base + 1));
+        check("behind the head: its rd", {59'b0, head1.rd}, 64'((base + 1) % 31 + 1));
+        check("behind the head: its ctrl", {59'b0, head1_ctrl.rvfi_rs1}, 64'((base + 1) % 7));
+        check("behind the head: not complete yet", {63'b0, head1.complete}, 64'd0);
+        do_complete(base + 1);
+        #1;
+        check("behind the head: complete", {63'b0, head1.complete}, 64'd1);
+        check("behind the head: its value", head1.value, val_of(base + 1));
+        do_complete(base);
+        @(negedge clk); pop = 1'b1; pop2 = 1'b1; @(posedge clk); #1; pop = 1'b0; pop2 = 1'b0;
+        check("two pops: empty", {63'b0, empty}, 64'd1);
+        check("two pops: the next tag is two past the old head", {60'b0, alloc_tag},
+              64'((int'(tag_of[base]) + 2) % (2 * ROB_DEPTH)));
+        // a second pop without the first pops nothing
+        base = seq;
+        do_alloc(); do_alloc();
+        do_complete(base); do_complete(base + 1);
+        @(negedge clk); pop2 = 1'b1; @(posedge clk); #1; pop2 = 1'b0;
+        check("a second pop alone: the head stays", {60'b0, head_tag}, {60'b0, tag_of[base]});
+        // two pops and a flush in the same cycle: the tail follows the head past both
+        @(negedge clk); pop = 1'b1; pop2 = 1'b1; flush = 1'b1; @(posedge clk); #1;
+        pop = 1'b0; pop2 = 1'b0; flush = 1'b0;
+        check("two pops and a flush: empty", {63'b0, empty}, 64'd1);
+        check("two pops and a flush: the tail is past both", {60'b0, alloc_tag},
+              64'((int'(tag_of[base]) + 2) % (2 * ROB_DEPTH)));
+
+        // ---- W3f: three allocations in one cycle, and the third uop's lookups ----
+        if (ROB_DEPTH >= 4) begin
+            check("empty: room for three", {63'b0, alloc_ready3}, 64'd1);
+            base = seq;
+            do_alloc_n(3);
+            check("three allocations: tags in order", 64'(alloc_tag), 64'((int'(tag_of[base]) + 3) % (2 * ROB_DEPTH)));
+            check("three allocations: the second's tag", 64'(tag_of[base + 1]),
+                  64'((int'(tag_of[base]) + 1) % (2 * ROB_DEPTH)));
+            check("three allocations: the third's tag", 64'(tag_of[base + 2]),
+                  64'((int'(tag_of[base]) + 2) % (2 * ROB_DEPTH)));
+            check("three allocations: the head is the first", head.pc, 64'h1000 + 64'(4 * base));
+            check("three allocations: two behind it the third", head2.pc, 64'h1000 + 64'(4 * (base + 2)));
+            check("three allocations: its raw", {32'b0, head2.raw}, 64'h5000_0000 + 64'(base + 2));
+            check("three allocations: its rd", {59'b0, head2.rd}, 64'((base + 2) % 31 + 1));
+            check("three allocations: its ctrl", {59'b0, head2_ctrl.rvfi_rs2}, 64'((base + 2) % 11));
+            do_complete(base + 2);
+            l6_tag = tag_of[base + 2]; l7_tag = tag_of[base + 1];
+            #1;
+            check("lookup 6: complete", {63'b0, l6_complete}, 64'd1);
+            check("lookup 6: its value", l6_value, val_of(base + 2));
+            check("lookup 7: not complete", {63'b0, l7_complete}, 64'd0);
+            do_complete(base); do_complete(base + 1);
+            #1;
+            check("lookup 7: complete", {63'b0, l7_complete}, 64'd1);
+            check("lookup 7: its value", l7_value, val_of(base + 1));
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
+            check("three allocated, three retired: empty", {63'b0, empty}, 64'd1);
+            // fill to DEPTH - 2: room for two but not three; a third allocation then is refused
+            base = seq;
+            for (i = 0; i < ROB_DEPTH - 2; i++) do_alloc();
+            #1;
+            check("DEPTH - 2 entries: room for two", {63'b0, alloc_ready2}, 64'd1);
+            check("DEPTH - 2 entries: no room for three", {63'b0, alloc_ready3}, 64'd0);
+            do_alloc_n(3);                               // takes two, the third is refused
+            seq--;                                       // (its number is not used)
+            #1;
+            check("a third allocation without room: the ROB is full", {63'b0, alloc_ready}, 64'd0);
+            for (i = 0; i < ROB_DEPTH; i++) do_complete(base + i);
+            @(negedge clk); flush = 1'b1; @(posedge clk); #1; flush = 1'b0;
+            check("flushed: empty", {63'b0, empty}, 64'd1);
+        end
+
+        // ---- W3e: the entry two behind the head, and three pops in one cycle ----
+        if (ROB_DEPTH >= 4) begin
+            base = seq;
+            do_alloc(); do_alloc();
+            #1;
+            check("two entries: nothing two behind the head", {63'b0, head2_valid}, 64'd0);
+            do_complete(base); do_complete(base + 1);
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
+            check("a third pop with two entries pops two", {63'b0, empty}, 64'd1);
+            base = seq;
+            do_alloc(); do_alloc(); do_alloc();
+            #1;
+            check("three entries: one two behind the head", {63'b0, head2_valid}, 64'd1);
+            check("two behind the head: its tag", 64'(head2_tag), 64'(tag_of[base + 2]));
+            check("two behind the head: its pc", head2.pc, 64'h1000 + 64'(4 * (base + 2)));
+            check("two behind the head: its raw", {32'b0, head2.raw}, 64'h5000_0000 + 64'(base + 2));
+            check("two behind the head: its rd", {59'b0, head2.rd}, 64'((base + 2) % 31 + 1));
+            check("two behind the head: its ctrl", {59'b0, head2_ctrl.rvfi_rs1}, 64'((base + 2) % 7));
+            check("two behind the head: not complete yet", {63'b0, head2.complete}, 64'd0);
+            do_complete(base + 2);
+            #1;
+            check("two behind the head: complete", {63'b0, head2.complete}, 64'd1);
+            check("two behind the head: its value", head2.value, val_of(base + 2));
+            do_complete(base); do_complete(base + 1);
+            // a third pop without the second pops one
+            @(negedge clk); pop = 1'b1; pop3 = 1'b1; @(posedge clk); #1; pop = 1'b0; pop3 = 1'b0;
+            check("a third pop without the second: one leaves", 64'(head_tag), 64'(tag_of[base + 1]));
+            base = seq;
+            do_alloc();
+            do_complete(base);
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0;
+            check("three pops: empty", {63'b0, empty}, 64'd1);
+            check("three pops: the next tag is three past the old head", 64'(alloc_tag),
+                  64'((int'(tag_of[base - 2]) + 3) % (2 * ROB_DEPTH)));
+            // three pops and a flush in the same cycle: the tail follows the head past all three
+            base = seq;
+            do_alloc(); do_alloc(); do_alloc();
+            do_complete(base); do_complete(base + 1); do_complete(base + 2);
+            @(negedge clk); pop = 1'b1; pop2 = 1'b1; pop3 = 1'b1; flush = 1'b1; @(posedge clk); #1;
+            pop = 1'b0; pop2 = 1'b0; pop3 = 1'b0; flush = 1'b0;
+            check("three pops and a flush: empty", {63'b0, empty}, 64'd1);
+            check("three pops and a flush: the tail is past all three", 64'(alloc_tag),
+                  64'((int'(tag_of[base]) + 3) % (2 * ROB_DEPTH)));
+        end
+
+        // ---- O3: kill everything younger than a branch, at every position of the pointers ----
+        for (int r = 0; r < 2 * ROB_DEPTH; r++) begin
+            int nk, bad;
+            nk = (ROB_DEPTH < 3) ? ROB_DEPTH : 3;
+            base = seq;
+            for (i = 0; i < nk; i++) do_alloc();
+            @(negedge clk);
+            kill = 1'b1; kill_tag = tag_of[base];
+            alloc_valid = 1'b1;                          // an allocation in the kill cycle is dropped
+            #1;
+            bad = 0;
+            for (int t = 0; t < (1 << QV_ROB_TAG_W); t++) begin
+                logic exp;
+                exp = 1'b0;
+                for (int j = 1; j < nk; j++) if (QV_ROB_TAG_W'(t) == tag_of[base + j]) exp = 1'b1;
+                if (kill_vec[t] !== exp) bad++;
+            end
+            check($sformatf("kill %0d: the vector marks exactly the younger tags", r), 64'(bad), 64'd0);
+            @(posedge clk); #1;
+            kill = 1'b0; alloc_valid = 1'b0;
+            check($sformatf("kill %0d: nothing is left behind the branch", r), {63'b0, head1_valid}, 64'd0);
+            check($sformatf("kill %0d: the branch is the head", r), {60'b0, head_tag}, {60'b0, tag_of[base]});
+            check($sformatf("kill %0d: the next tag is the one after the branch", r), {60'b0, alloc_tag},
+                  64'((int'(tag_of[base]) + 1) % (2 * ROB_DEPTH)));
+            check($sformatf("kill %0d: no kill, no vector", r), 64'(kill_vec), 64'd0);
+            seq = base + 1;                              // the killed entries' numbers (and tags) are reused
+            do_complete(base);
+            @(negedge clk); pop = 1'b1; @(posedge clk); #1; pop = 1'b0;
+        end
+        // the branch is the head and retires in its kill cycle
+        base = seq;
+        do_alloc(); do_alloc();
+        do_complete(base);
+        @(negedge clk); kill = 1'b1; kill_tag = tag_of[base]; pop = 1'b1; @(posedge clk); #1;
+        kill = 1'b0; pop = 1'b0;
+        check("kill as the branch retires: empty", {63'b0, empty}, 64'd1);
+        check("kill as the branch retires: the next tag is the one after it", {60'b0, alloc_tag},
+              64'((int'(tag_of[base]) + 1) % (2 * ROB_DEPTH)));
+        seq = base + 1;
+        // a flush beats a kill
+        base = seq;
+        do_alloc(); do_alloc();
+        @(negedge clk); kill = 1'b1; kill_tag = tag_of[base]; flush = 1'b1; @(posedge clk); #1;
+        kill = 1'b0; flush = 1'b0;
+        check("flush and kill: empty", {63'b0, empty}, 64'd1);
+        check("flush and kill: the tail is back at the head", {60'b0, alloc_tag}, {60'b0, tag_of[base]});
+        seq = base;
+        // a mispredict recovered at execute is marked; a new allocation clears the mark
+        base = seq;
+        do_alloc();
+        @(negedge clk);
+        wb = '0; wb.valid = 1'b1; wb.tag = tag_of[base]; wb.value = val_of(base); wb.mispredict = 1'b1;
+        wb.next_pc = 64'h7777_0000; wb_recover = 1'b1;
+        @(posedge clk); #1;
+        wb = '0; wb_recover = 1'b0;
+        check("recovered: mispredict", {63'b0, head.mispredict}, 64'd1);
+        check("recovered: marked", {63'b0, head.recovered}, 64'd1);
+        check("recovered: the resolved next pc", head.next_pc, 64'h7777_0000);
+        @(negedge clk); pop = 1'b1; @(posedge clk); #1; pop = 1'b0;
+        // every slot allocated again (that one too) starts unmarked, before any writeback
+        for (int k = 0; k < ROB_DEPTH; k++) do_alloc();
+        for (int k = 0; k < ROB_DEPTH; k++) begin
+            #1 check("a reused slot: not marked", {63'b0, head.recovered}, 64'd0);
+            @(negedge clk); pop = 1'b1; @(posedge clk); #1; pop = 1'b0;
+        end
+        base = seq;
+        do_alloc();
+        @(negedge clk);
+        wb = '0; wb.valid = 1'b1; wb.tag = tag_of[base]; wb.value = val_of(base); wb.mispredict = 1'b1;
+        @(posedge clk); #1;
+        wb = '0;
+        check("a mispredict not recovered: not marked", {63'b0, head.recovered}, 64'd0);
+        @(negedge clk); pop = 1'b1; @(posedge clk); #1; pop = 1'b0;
 
         $display("");
         $display("qv_rob_tb (ROB_DEPTH=%0d): %0d passed, %0d failed", ROB_DEPTH, pass_count, fail_count);

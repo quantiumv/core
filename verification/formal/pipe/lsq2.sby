@@ -1,0 +1,33 @@
+# qv_lsq2 between a ROB model and two model engines (lsq2_props.sv): deep BMC and covers, at DEPTH 2 and 4.
+# Run with run.sh, or: sby -f lsq2.sby
+[tasks]
+bmc b2
+cover b2
+d4_bmc b4
+d4_cover b4
+
+[options]
+bmc: mode bmc
+bmc: depth 12
+cover: mode cover
+cover: depth 20
+d4_bmc: mode bmc
+d4_bmc: depth 10
+d4_cover: mode cover
+d4_cover: depth 20
+
+[engines]
+smtbmc boolector
+
+[script]
+plugin -i slang
+b2: read_slang --single-unit -D QV_ROB_MAX=8 qv_pkg.sv qv_lsq2.sv lsq2_props.sv --top lsq2_props
+b4: read_slang --single-unit -D QV_ROB_MAX=8 -D LSQ2_D4 qv_pkg.sv qv_lsq2.sv lsq2_props.sv --top lsq2_props
+prep -top lsq2_props
+memory_map
+opt -fast
+
+[files]
+../../../design/pipe/qv_pkg.sv
+../../../design/pipe/qv_lsq2.sv
+lsq2_props.sv

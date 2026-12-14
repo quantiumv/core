@@ -7,14 +7,20 @@
  * cycle of directed and random runs: the beats come out in the order the stores went in with the exact
  * address, byte select and data; a beat stays stable from its first cycle to its response, and cyc is low
  * in the response cycle; a beat never starts while the LSU's access is on the bus or the walker's beat is in
- * flight, nor (unless the buffer is full or the drain has yielded for YIELD_MAX cycles) while an LSU access is
- * ready to start or a load sits among the oldest ROB entries; o_start_now is followed by the beat in the next
+ * flight, nor (unless the buffer is full or the drain has yielded for YIELD_MAX cycles) while a load sits among
+ * the oldest ROB entries or, with YIELD_READY (P9d's rule), while any LSU access is ready to start, and it does
+ * start whenever none of that holds it (o_start_now is checked exactly); o_start_now is followed by the beat in the next
  * cycle; the gap between two back-to-back beats is one cycle; o_ready and o_empty follow the count; o_match
  * is exactly "an unwritten entry for that dword"; a response that is not the buffer's own (nobody's beat is
  * in flight) is ignored; an error response drops the entry and the drain goes on. Memory ends up equal to the
  * golden image.
+ *
+ * (W3a) PIPE: the next beat goes out in the previous one's response cycle (cyc stays high, the bus carries the next
+ * entry), so the gap between back-to-back beats is none and cyc is high in a response cycle exactly when a beat
+ * is decided in it; o_resp_* name the entry the response answers.
  */
-module qv_sb_tb;
+module qv_sb_tb #(parameter bit YIELD_READY = 1'b0,    // 1: P9d's drain rule (QV_PIPE_SB_YIELD_READY)
+                  parameter bit PIPE = 1'b0);          // 1: a beat a cycle (QV_PIPE_SB_PIPE)
     int   pass_count = 0;
     int   fail_count = 0;
     logic quiet_on_pass = 1'b1;
@@ -34,6 +40,8 @@ module qv_sb_tb;
     logic        ready, empty;
     logic [31:3] match_addr = '0;
     logic        match;
+    logic [31:3] match_addr1 = '0;               // (W3c) the second engine's match port
+    logic        match1;
     logic        lsu_busy = 1'b0, lsu_inflight = 1'b0, ptw_beat = 1'b0, load_near = 1'b0;
     logic        start_now, start_idle, beat, cyc;
     logic [31:0] addr;
@@ -41,15 +49,19 @@ module qv_sb_tb;
     logic [7:0]  sel;
     logic        ack = 1'b0, err = 1'b0;
     logic        foreign_ack = 1'b0;
+    logic [31:3] resp_addr;
+    logic [7:0]  resp_sel;
+    logic [63:0] resp_dat;
 
-    qv_sb #(.DEPTH(DEPTH), .YIELD_MAX(YIELD_MAX)) dut (
+    qv_sb #(.DEPTH(DEPTH), .YIELD_MAX(YIELD_MAX), .YIELD_READY(YIELD_READY), .PIPE(PIPE)) dut (
         .clk(clk), .rst(rst),
         .i_push(push), .i_push_addr(push_addr), .i_push_sel(push_sel), .i_push_data(push_data),
         .o_ready(ready), .o_empty(empty),
-        .i_match_addr(match_addr), .o_match(match),
+        .i_match_addr(match_addr), .o_match(match), .i_match_addr1(match_addr1), .o_match1(match1),
         .i_lsu_busy(lsu_busy), .i_lsu_inflight(lsu_inflight), .i_ptw_beat(ptw_beat), .i_load_near(load_near),
         .o_start_now(start_now), .o_start_idle(start_idle), .o_beat(beat), .o_cyc(cyc), .o_addr(addr), .o_dat(dat), .o_sel(sel),
-        .i_ack(ack | foreign_ack), .i_err(err)
+        .i_ack(ack | foreign_ack), .i_err(err),
+        .o_resp_addr(resp_addr), .o_resp_sel(resp_sel), .o_resp_dat(resp_dat)
     );
 
     // ---------------- slave model ----------------
@@ -99,9 +111,9 @@ module qv_sb_tb;
             end
         end
     end
-    // cyc must be low in every response cycle
+    // cyc must be low in every response cycle -- with PIPE, unless that cycle decides the next beat (it is on the bus)
     always @(negedge clk)
-        if (!rst && (ack || err) && cyc) begin
+        if (!rst && (ack || err) && cyc && !(PIPE && beat && start_now)) begin
             if (proto_ok) $display("PROTO: cyc still high in the response cycle");
             proto_ok = 1'b0;
         end
@@ -131,7 +143,8 @@ module qv_sb_tb;
         end
     end
 
-    // beat monitor: the first cycle of a beat is checked against the head of the list; a response pops it
+    // beat monitor: the first cycle of a beat is checked against the head of the list (with PIPE a beat may start in
+    // the previous one's response cycle: it is then the entry behind the one answered); a response pops it
     logic in_beat = 1'b0;
     int   cyc_rises = 0;
     int   last_rise = -100, cycle_n = 0;
@@ -141,28 +154,37 @@ module qv_sb_tb;
     always @(posedge clk) begin
         cycle_n <= cycle_n + 1;
         if (!rst) begin
-            if (cyc) begin
-                if (!in_beat) begin
-                    in_beat = 1'b1;
-                    cyc_rises = cyc_rises + 1;
-                    check("beat: something to write", {63'b0, e_head != e_tail}, 64'd1);
-                    if (e_head != e_tail) begin
-                        check("beat: address", {32'b0, addr}, {32'b0, e_addr[e_head % 4096], 3'b000});
-                        check("beat: select", {56'b0, sel}, {56'b0, e_sel[e_head % 4096]});
-                        check("beat: data", dat, e_dat[e_head % 4096]);
-                    end
-                    if (gap_check && resp_cycle >= 0) begin
-                        // the response cycle is the one cycle in between: the next beat's first cyc is the cycle after
-                        if (cycle_n - resp_cycle < gap_min) gap_min = cycle_n - resp_cycle;
-                    end
+            logic r, starts;
+            int   idx;
+            r = beat && (ack || err);
+            starts = cyc && (!in_beat || r);
+            idx = r ? e_head + 1 : e_head;
+            if (starts) begin
+                cyc_rises = cyc_rises + 1;
+                check("beat: something to write", {63'b0, idx < e_tail}, 64'd1);
+                if (idx < e_tail) begin
+                    check("beat: address", {32'b0, addr}, {32'b0, e_addr[idx % 4096], 3'b000});
+                    check("beat: select", {56'b0, sel}, {56'b0, e_sel[idx % 4096]});
+                    check("beat: data", dat, e_dat[idx % 4096]);
+                end
+                if (gap_check && resp_cycle >= 0) begin
+                    // cycles from the last response to this beat's first cyc: 1 (the cycle after), with PIPE none
+                    if ((r ? 0 : cycle_n - resp_cycle) < gap_min) gap_min = r ? 0 : cycle_n - resp_cycle;
                 end
             end
-            if (beat && (ack || err)) begin
+            if (r) begin
+                // the response answers the oldest entry: what the D$ takes
+                if (e_head != e_tail) begin
+                    check("response: o_resp_addr", {35'b0, resp_addr}, {35'b0, e_addr[e_head % 4096]});
+                    check("response: o_resp_sel", {56'b0, resp_sel}, {56'b0, e_sel[e_head % 4096]});
+                    check("response: o_resp_dat", resp_dat, e_dat[e_head % 4096]);
+                end
                 in_beat = 1'b0;
                 resp_cycle = cycle_n;
                 answered = answered + 1;
                 if (e_head != e_tail) e_head = e_head + 1;
             end
+            if (starts) in_beat = 1'b1;
         end
     end
 
@@ -180,6 +202,10 @@ module qv_sb_tb;
                 for (int i = e_head; i < e_tail; i++)
                     if (e_addr[i % 4096] == match_addr) m = 1'b1;
                 check("o_match", {63'b0, match}, {63'b0, m});
+                m = 1'b0;
+                for (int i = e_head; i < e_tail; i++)
+                    if (e_addr[i % 4096] == match_addr1) m = 1'b1;
+                check("o_match1", {63'b0, match1}, {63'b0, m});
             end
             if (start_now) begin
                 check("start: not while the LSU is on the bus", {63'b0, lsu_inflight}, 64'd0);
@@ -187,7 +213,16 @@ module qv_sb_tb;
                 check("start: something to write", {63'b0, cnt_model > ((ack || err) && beat ? 1 : 0)}, 64'd1);
                 if (cnt_model < DEPTH && !(dut.held_q >= YIELD_MAX))
                     check("start: not while a load goes first (not full, not yielded out)",
-                          {63'b0, lsu_busy || load_near}, 64'd0);
+                          {63'b0, (YIELD_READY && lsu_busy) || load_near}, 64'd0);
+            end
+            // and it does start whenever nothing holds it: the drain rule, exactly
+            begin
+                logic resp_m, exp_go;
+                resp_m = beat && ((ack || foreign_ack) || err);
+                exp_go = (!beat || resp_m) && (cnt_model > (resp_m ? 1 : 0)) && !lsu_inflight && !ptw_beat
+                         && ((cnt_model == DEPTH) || (dut.held_q >= YIELD_MAX)
+                             || (!(YIELD_READY && lsu_busy) && !load_near));
+                check("o_start_now is the drain rule", {63'b0, start_now}, {63'b0, exp_go});
             end
             check("o_start_now is followed by a beat", {63'b0, prev_start ? beat : 1'b1}, 64'd1);
             // what the LSU is told: the decision of an idle drain, never one taken in a response cycle
@@ -246,8 +281,10 @@ module qv_sb_tb;
         gap_check = 1'b1; gap_min = 1000;
         for (int i = 0; i < 4; i++) do_push(29'h20 + i, 8'hFF, 64'h1000 + i);
         wait_empty(60);
-        // the cycle after the response is the next beat's first cycle: cycle_n - resp_cycle == 1
-        check("back-to-back beats: the next one starts the cycle after the response", 64'(gap_min), 64'd1);
+        // the cycle after the response is the next beat's first cycle: cycle_n - resp_cycle == 1; with PIPE the
+        // response cycle itself (a beat a cycle)
+        check(PIPE ? "back-to-back beats: the next one starts in the response cycle (PIPE)"
+                   : "back-to-back beats: the next one starts the cycle after the response", 64'(gap_min), PIPE ? 64'd0 : 64'd1);
         gap_check = 1'b0;
 
         // ---- full: o_ready low, a push while full is ignored ----
@@ -264,15 +301,21 @@ module qv_sb_tb;
         compare_memory("full");
         check("the refused push never reached memory", mem[8'h3F], gold[8'h3F]);
 
-        // ---- the LSU goes first: a ready access holds the drain off for up to YIELD_MAX cycles ----
+        // ---- an LSU access ready to start (not a load near the head): with YIELD_READY it holds the drain off for
+        // up to YIELD_MAX cycles, without it the drain goes at once ----
         lsu_busy = 1'b1;
         t0 = cycle_n;
         do_push(29'h40, 8'hFF, 64'h3000);
-        repeat (YIELD_MAX - 3) @(posedge clk);
-        #1;
-        check("LSU access ready: no beat yet", {63'b0, beat || start_now}, 64'd0);
-        while (!beat && !start_now && cycle_n - t0 < 40) begin @(posedge clk); #1; end
-        check("LSU access ready: it yields only so long", 64'(cycle_n - t0 <= YIELD_MAX + 4), 64'd1);
+        if (YIELD_READY) begin
+            repeat (YIELD_MAX - 3) @(posedge clk);
+            #1;
+            check("LSU access ready: no beat yet", {63'b0, beat || start_now}, 64'd0);
+            while (!beat && !start_now && cycle_n - t0 < 40) begin @(posedge clk); #1; end
+            check("LSU access ready: it yields only so long", 64'(cycle_n - t0 <= YIELD_MAX + 4), 64'd1);
+        end else begin
+            while (!beat && !start_now && cycle_n - t0 < 40) begin @(posedge clk); #1; end
+            check("LSU access ready, no load near the head: the drain goes at once", 64'(cycle_n - t0 <= 3), 64'd1);
+        end
         quiet_inputs();
         wait_empty(40);
         compare_memory("lsu first");
@@ -310,7 +353,7 @@ module qv_sb_tb;
 
         // ---- a response that is not ours is ignored ----
         do_push(29'h70, 8'hFF, 64'h6000);
-        lsu_busy = 1'b1;                            // hold the drain off, then fire foreign acks at it
+        lsu_inflight = 1'b1;                        // hold the drain off (the LSU is on the bus), then fire foreign acks at it
         repeat (2) @(posedge clk); #1;
         @(negedge clk); foreign_ack = 1'b1;
         @(posedge clk); #1; foreign_ack = 1'b0;
@@ -343,6 +386,7 @@ module qv_sb_tb;
                 lsu_busy  = lsu_inflight || (($urandom % 4) == 0);
                 load_near = ($urandom % 3) == 0;
                 match_addr = $urandom % 32 + 29'h100;
+                match_addr1 = $urandom % 32 + 29'h100;
                 push = (($urandom % 5) < 2);
                 push_addr = $urandom % 32 + 29'h100;
                 push_sel  = $urandom;

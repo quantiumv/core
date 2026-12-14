@@ -76,9 +76,11 @@ IRQ_MODE=0
 IRQ_SEED=1
 IRQ_DENSITY=4
 IRQ_LATE=0
+MODE_B=0
 # 0 (off) matches every run before the scripted debugger existed. DBG_FEAT is the lockstep_dbg.sv feature mask:
 # 1 halt, 2 step, 4 access (Access Register), 8 ebreak, 16 trigger, 32 progbuf, 64 (set per program: it is
-# qvgen --dbg output), 128 hold the halt request across a resume.
+# qvgen --dbg output), 128 hold the halt request across a resume, 256 (set for the dbg_* corpus) action-0
+# triggers, 512 a trigger only on the instruction after the one the hart resumes at.
 DBG_MODE=0
 DBG_FEAT=191
 DBG_DENSITY=0     # 0 = auto: 4, 8, ... 256 by program, so the halts spread over runs of any length
@@ -112,8 +114,9 @@ Usage: run_lockstep.sh --mode selfproof|mutant|corrupt [options]
   --defines "A=1 B=0"  preprocessor defines for the build, both sides (the QV_PIPE_* feature knobs, QV_FPU_EN);
                         part of the cache key
   --mutant N           QV_MUTANT_B value, 1-18 (--mode mutant only)
-  --memcfg-b sram|cache  side B's memory config (default sram -- also applies
-                        under --mode mutant, e.g. --mutant 9 needs cache)
+  --memcfg-b sram|cache|soc  side B's memory config (default sram -- also applies
+                        under --mode mutant, e.g. --mutant 9 needs cache); soc (W3a) is cache
+                        as design/soc.sv builds it for the pipelined core: no D$ on the bus
   --delay-max N        max bus-delay wait states (default 0 = disabled)
   --irq-mode N          0=disabled (default), 1=MTIP only, 2=MTIP+MEIP+SEIP
                         (see lockstep_irq.sv) -- only matters against a
@@ -126,6 +129,8 @@ Usage: run_lockstep.sh --mode selfproof|mutant|corrupt [options]
   --irq-late            make each injected level visible one cycle later
                         (separates a core that samples a cycle late, e.g.
                         QV_MUTANT 5, from one that samples on time)
+  --mode-b              force mode B (lockstep_tb.sv: side A sees interrupts and halts only where side B
+                        ended a group of retirements); on by itself when side B retires two a cycle
   --dbg-mode N          0=off (default), 1=scripted debugger on both sides (lockstep_dbg.sv)
   --dbg-features MASK   which parts of the script run (default 191 = everything but the per-program bit 64):
                         1 halt, 2 step, 4 Access Register, 8 ebreak, 16 trigger, 32 Program Buffer,
@@ -165,6 +170,7 @@ while [ $# -gt 0 ]; do
         --irq-seed) IRQ_SEED="$2"; shift 2 ;;
         --irq-density) IRQ_DENSITY="$2"; shift 2 ;;
         --irq-late) IRQ_LATE=1; shift ;;
+        --mode-b) MODE_B=1; shift ;;
         --dbg-mode) DBG_MODE="$2"; shift 2 ;;
         --dbg-features) DBG_FEAT="$2"; shift 2 ;;
         --dbg-density) DBG_DENSITY="$2"; shift 2 ;;
@@ -218,9 +224,14 @@ if [ "$DUT" == "pipe" ]; then
 fi
 
 MEMCFG_B_CACHE=0
+MEMCFG_B_BUSDC=1
 [ "$MEMCFG_B" == "cache" ] && MEMCFG_B_CACHE=1
+[ "$MEMCFG_B" == "soc" ] && { MEMCFG_B_CACHE=1; MEMCFG_B_BUSDC=0; }
 DEFINE_FLAGS=""
 for d in $DEFINES; do DEFINE_FLAGS="$DEFINE_FLAGS -D$d"; done
+# (O5a) with the D$ inside the pipelined core (the default since O5/6 closed), the end of a test also audits it against
+# side B's RAM
+[ "$B_PIPE" == "1" ] && ! echo " $DEFINES " | grep -q " QV_PIPE_DCACHE=0 " && DEFINE_FLAGS="$DEFINE_FLAGS -DLS_HAVE_DC" || true
 QV_MUTANT_B=0
 [ "$MODE" == "mutant" ] && QV_MUTANT_B=$MUTANT
 RUN_DELAY_MAX=$DELAY_MAX
@@ -235,7 +246,7 @@ RUN_DELAY_MAX=$DELAY_MAX
 SRC_HASH=$( (cat $PIPE_FILES $REF_FILES $SUPPORT_FILES $LOCKSTEP_FILES \
                design/defaults/*.sv verification/reference/*.svh verification/lockstep/*.svh \
                2>/dev/null; echo "defines: $DEFINES") | sha1sum | cut -c1-8)
-RUN_KEY="${MODE}_${DUT}_m${QV_MUTANT_B}_${MEMCFG_B}_d${RUN_DELAY_MAX}_i${IRQ_MODE}_l${IRQ_LATE}_q${IRQ_SEED}_y${IRQ_DENSITY}_g${DBG_MODE}-${DBG_FEAT}-${DBG_DENSITY}-${DBG_LATE}_s${RUN_SEED}_${SRC_HASH}"
+RUN_KEY="${MODE}_${DUT}_m${QV_MUTANT_B}_${MEMCFG_B}_d${RUN_DELAY_MAX}_i${IRQ_MODE}_l${IRQ_LATE}_q${IRQ_SEED}_y${IRQ_DENSITY}_g${DBG_MODE}-${DBG_FEAT}-${DBG_DENSITY}-${DBG_LATE}_b${MODE_B}_s${RUN_SEED}_${SRC_HASH}"
 [ "$SIM" == "iverilog" ] || RUN_KEY="${RUN_KEY}_${SIM}"
 VVP_BIN="$OUTDIR/lockstep_${MODE}_${DUT}_m${QV_MUTANT_B}_${MEMCFG_B}_d${RUN_DELAY_MAX}_${SRC_HASH}.vvp"
 BUILD_LOG="$OUTDIR/build_${MODE}_${DUT}_m${QV_MUTANT_B}.log"
@@ -249,6 +260,7 @@ case "$SIM" in
                 -Plockstep_tb.MEMCFG_B_CACHE=$MEMCFG_B_CACHE \
                 -Plockstep_tb.DELAY_MAX=$RUN_DELAY_MAX \
                 -Plockstep_tb.B_PIPE=$B_PIPE \
+                -Plockstep_tb.MEMCFG_B_BUSDC=$MEMCFG_B_BUSDC \
                 -o "$VVP_BIN" \
                 $PIPE_FILES $REF_FILES $SUPPORT_FILES $LOCKSTEP_FILES > "$BUILD_LOG" 2>&1
             if [ $? -ne 0 ] || ! [ -e "$VVP_BIN" ]; then
@@ -271,6 +283,7 @@ case "$SIM" in
                 -Wno-CASEINCOMPLETE -Wno-UNOPTFLAT -Wno-BLKANDNBLK -Wno-INITIALDLY -Wno-MULTIDRIVEN -Wno-REDEFMACRO \
                 -DRISCV_FORMAL $DEFINE_FLAGS $([ "$B_PIPE" == "1" ] && echo -DLS_HAVE_PIPE) -Idesign -Idesign/defaults -Iverification/reference -Iverification/lockstep \
                 -GQV_MUTANT_B=$QV_MUTANT_B -GMEMCFG_B_CACHE=$MEMCFG_B_CACHE -GDELAY_MAX=$RUN_DELAY_MAX -GB_PIPE=$B_PIPE \
+                -GMEMCFG_B_BUSDC=$MEMCFG_B_BUSDC \
                 --top-module lockstep_tb --Mdir "$VL_DIR" -o lockstep_vl \
                 $PIPE_FILES $REF_FILES $SUPPORT_FILES $LOCKSTEP_FILES > "$BUILD_LOG" 2>&1
             if [ $? -ne 0 ] || ! [ -e "$VL_BIN" ]; then
@@ -339,6 +352,9 @@ build_fw_entries() {
 RANDOM_PROFILE="--isa imac --priv msu --sv39 --smc"
 RANDOM_PROFILE="${QV_RANDOM_PROFILE:-$RANDOM_PROFILE}"   # experiments: override the profile
 [ "$DBG_MODE" != "0" ] && RANDOM_PROFILE="$RANDOM_PROFILE --dbg"   # x22/x23 are the debug script's
+# the cache configuration takes side B's data accesses, devices included, through cache_complex's D$: a device read
+# refills the device's whole line, so the two sides' MMIO-read logs can never match; its programs read no device
+[ "$MEMCFG_B" == "cache" ] || [ "$MEMCFG_B" == "soc" ] && RANDOM_PROFILE="$RANDOM_PROFILE --no-dev-read"
 
 build_random_entries() {
     # programs are regenerated whenever the generator or the profile changes
@@ -350,10 +366,11 @@ build_random_entries() {
         local tag="random_${seed}"
         local base="$OUTDIR/rand_${DUT}_${gen_hash}_${tag}"
         if [ ! -e "${base}.hex" ] || [ "$FORCE" == "1" ]; then
+            # (the defaults go first, so a profile's own --len or --dep-bias wins)
             # shellcheck disable=SC2086
             python3 "$REPO_ROOT/verification/lockstep/gen/qvgen.py" \
-                $RANDOM_PROFILE --len 500 --seed "$seed" \
-                --dep-bias 0.3 -o "$base" --build > "$OUTDIR/gen_${DUT}_${tag}.log" 2>&1
+                --len 500 --dep-bias 0.3 $RANDOM_PROFILE --seed "$seed" \
+                -o "$base" --build > "$OUTDIR/gen_${DUT}_${tag}.log" 2>&1
         fi
         [ -e "${base}.elf" ] || { echo "WARN: qvgen seed $seed failed to build, skipping" >&2; continue; }
         local tohost
@@ -491,6 +508,7 @@ run_one() {
     local args=(+HEXFILE="$hex" +TIMEOUT=$MAX_CYCLES +DLY_SEED_A=$seed_a +DLY_SEED_B=$seed_b +IRQ_MODE=$IRQ_MODE +IRQ_SEED=$IRQ_SEED +IRQ_DENSITY=$IRQ_DENSITY +IRQ_LATE=$IRQ_LATE)
     [ -n "$tohost" ] && args+=(+TOHOST_ADDR=$tohost)
     [ -n "$max_retire" ] && args+=(+MAX_RETIRE=$max_retire)
+    [ "$MODE_B" == 1 ] && args+=(+MODE_B)
     # shellcheck disable=SC2207
     args+=($(dbg_args "$tag") ${QV_LOCKSTEP_EXTRA:-})   # QV_LOCKSTEP_EXTRA: more plusargs for debugging, e.g. +DBG_TRACE
     local out

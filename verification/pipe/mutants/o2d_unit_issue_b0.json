@@ -1,0 +1,28 @@
+{
+ "dut": "design/pipe/qv_issue.sv",
+ "tb": "design/pipe/qv_issue_wbl_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_rs.sv",
+  "design/pipe/qv_issue.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_issue_wbl_tb.BYPASS_EN=0"
+ ],
+ "cwd": "design",
+ "timeout": 300,
+ "mutants": [
+  {
+   "name": "the bypass ignores BYPASS_EN",
+   "old": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM);",
+   "new": "    wire [QV_NB-1:0] byp1 = qv_bus_hit(bus, p1_tag, BM | (LSU_BYPASS ? QV_BM_LSU : '0));"
+  }
+ ]
+}

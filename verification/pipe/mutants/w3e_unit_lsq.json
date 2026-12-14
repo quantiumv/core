@@ -1,0 +1,46 @@
+{
+ "dut": "design/pipe/qv_lsq.sv",
+ "tb": "design/pipe/qv_lsq_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_lsq.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "the third pop compares the second's entry",
+   "old": "(i_pop3_tag == tag_q[h3_i]);",
+   "new": "(i_pop3_tag == tag_q[h2_i]);"
+  },
+  {
+   "name": "a third pop without the count guard",
+   "old": "    wire pop3 = i_pop3 && !i_flush && (count > n_pop12)",
+   "new": "    wire pop3 = i_pop3 && !i_flush"
+  },
+  {
+   "name": "the third pop does not move the head",
+   "old": "head_q <= head_q + (IW + 1)'(pop) + (IW + 1)'(pop2) + (IW + 1)'(pop3);",
+   "new": "head_q <= head_q + (IW + 1)'(pop) + (IW + 1)'(pop2);"
+  },
+  {
+   "name": "the third entry's result is the second's",
+   "old": "    wire [IW-1:0] head2_i = head_i + IW'(2);",
+   "new": "    wire [IW-1:0] head2_i = head_i + IW'(1);"
+  },
+  {
+   "name": "a second pop without the count guard",
+   "old": "    wire pop2 = i_pop2 && !i_flush && (count > (pop ? (IW + 1)'(1) : (IW + 1)'(0)))",
+   "new": "    wire pop2 = i_pop2 && !i_flush"
+  }
+ ]
+}

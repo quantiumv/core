@@ -1,0 +1,89 @@
+{
+ "dut": "design/pipe/qv_pkg.sv",
+ "tb": "design/pipe/qv_rs_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_rs.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_rs_tb.CYCLES=20000",
+  "-Pqv_rs_tb.PUSH2=1",
+  "-Pqv_rs_tb.ALU_PORTS=2"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "the ALU/BRU bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << QV_BI_ALU)));"
+  },
+  {
+   "name": "the LSU bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_BM_LSU));"
+  },
+  {
+   "name": "the divider's bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << QV_BI_DIV)));"
+  },
+  {
+   "name": "the FPU's bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_BM_FPU));"
+  },
+  {
+   "name": "the commit bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? '0 : (QV_BM_ALL & ~QV_BM_CMT));"
+  },
+  {
+   "name": "a late operand wakes on a unit's writeback",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, QV_BM_ALL);"
+  },
+  {
+   "name": "a late operand is taken off a same-cycle bypass",
+   "old": "return !o.late && (qv_bus_hit(b, o.tag, m) != '0);",
+   "new": "return (qv_bus_hit(b, o.tag, m) != '0);"
+  },
+  {
+   "name": "the same-cycle value is not taken off ALU port 0",
+   "old": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));",
+   "new": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << QV_BI_ALU)));"
+  },
+  {
+   "name": "port 1's bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << (QV_BI_ALU + 1))));"
+  },
+  {
+   "name": "port 1's bus is no same-cycle source",
+   "old": "return !o.late && (qv_bus_hit(b, o.tag, m) != '0);",
+   "new": "return !o.late && (qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << (QV_BI_ALU + 1))) != '0);"
+  },
+  {
+   "name": "port 1's same-cycle value is not taken",
+   "old": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));",
+   "new": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << (QV_BI_ALU + 1))));"
+  },
+  {
+   "name": "MULHU counts as no multiply",
+   "old": "(op <= 5'b10001)",
+   "new": "(op <= 5'b10000)"
+  },
+  {
+   "name": "MUL counts as no multiply",
+   "old": "(op >= 5'b01110)",
+   "new": "(op >= 5'b01111)"
+  }
+ ]
+}

@@ -92,7 +92,9 @@ done < "$DESIGN_LIST"
 INCFLAGS="-I $REPO_ROOT/design -I $REPO_ROOT/design/defaults -I $REPO_ROOT/testbench -I $REPO_ROOT/verification/reference"
 
 echo "=== Building firmware/testbench prerequisites ==="
-make -C "$REPO_ROOT/firmware" >/tmp/qv_regress_firmware_build.log 2>&1
+# "regress" builds every program a testbench loads ("all" is crt0.hex only), under run_lockstep.sh's lock since
+# both rebuild firmware/'s shared crt0.o
+flock "${TMPDIR:-/tmp}/qv_lockstep_fw.lock" make -C "$REPO_ROOT/firmware" regress >/tmp/qv_regress_firmware_build.log 2>&1
 if [ $? -ne 0 ]; then
     echo "firmware build FAILED -- see /tmp/qv_regress_firmware_build.log" >&2
     exit 1
@@ -110,6 +112,11 @@ parse_verdict() {
     # testbench/ corpus) -- so checking FAILURES PRESENT first is safe
     # even though both strings can appear in the same log.
     local logf="$1"
+    # A $readmemh that can't open its image only logs an error and runs on, so a testbench can still pass on
+    # whatever the memory held (soc_c_regression_tb did, on crt0.hex): never count that as a pass
+    if grep -qE '\$readmem[hb]: Unable to open' "$logf"; then
+        echo "NO_IMAGE"; return
+    fi
     if grep -q "FAILURES PRESENT" "$logf"; then
         echo "FAIL"; return
     fi

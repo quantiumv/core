@@ -1,0 +1,85 @@
+{
+ "dut": "design/pipe/qv_decode2.sv",
+ "tb": "design/pipe/qv_decode2_tb.sv",
+ "files": [
+  "design/decoder.sv",
+  "design/c_expand.sv",
+  "design/alu.sv",
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_pmp.sv",
+  "design/pipe/qv_fp_dec.sv",
+  "design/pipe/qv_csr_exists.sv",
+  "design/pipe/qv_decode.sv",
+  "design/pipe/qv_fifo.sv",
+  "design/pipe/qv_decode2.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_decode2_tb.IQ_DEPTH=4"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "slot 1 stays in slot 0 after both issue",
+   "old": "    wire [1:0] n_take = (i_issue_n > n_held) ? n_held : i_issue_n;",
+   "new": "    wire [1:0] n_take = (i_issue_n > n_held) ? n_held : (i_issue_n == 2'd2) ? 2'd1 : i_issue_n;"
+  },
+  {
+   "name": "slot 0 keeps its uop after it issues",
+   "old": "    assign l0 = (n_take == 2'd0) ? u0_q : (n_take == 2'd1) ? u1_q : u2_q;",
+   "new": "    assign l0 = u0_q;"
+  },
+  {
+   "name": "slot 1 stays after slot 0 issues",
+   "old": "    wire [1:0] n_left = n_held - n_take;",
+   "new": "    wire [1:0] n_left = (n_take == 2'd1) ? n_held : n_held - n_take;"
+  },
+  {
+   "name": "the IQ pops into a held slot 1",
+   "old": "    assign o_iq_pop  = n_pop >= 2'd1;",
+   "new": "    assign o_iq_pop  = (n_pop >= 2'd1) || (i_iq_valid && !i_flush);"
+  },
+  {
+   "name": "a second pop into a held slot 0",
+   "old": "    assign o_iq_pop2 = n_pop >= 2'd2;",
+   "new": "    assign o_iq_pop2 = o_iq_pop && i_iq1_valid;"
+  },
+  {
+   "name": "a second pop of an entry that is not there",
+   "old": "    wire [1:0] n_iq   = !i_iq_valid ? 2'd0 : !i_iq1_valid ? 2'd1 : ((SLOTS > 2) && i_iq2_valid) ? 2'd3 : 2'd2;",
+   "new": "    wire [1:0] n_iq   = !i_iq_valid ? 2'd0 : ((SLOTS > 2) && i_iq2_valid) ? 2'd3 : 2'd2;"
+  },
+  {
+   "name": "no second pop",
+   "old": "    wire [1:0] n_iq   = !i_iq_valid ? 2'd0 : !i_iq1_valid ? 2'd1 : ((SLOTS > 2) && i_iq2_valid) ? 2'd3 : 2'd2;",
+   "new": "    wire [1:0] n_iq   = !i_iq_valid ? 2'd0 : 2'd1;"
+  },
+  {
+   "name": "slot 1 refilled with the entry behind the head",
+   "old": "    assign w1 = (n_left >= 2'd2) ? l1 : (n_left == 2'd1) ? b0 : b1;",
+   "new": "    assign w1 = (n_left >= 2'd2) ? l1 : (n_left == 2'd1) ? b1 : b1;"
+  },
+  {
+   "name": "slot 1 not refilled behind a held slot 0",
+   "old": "            v1_q <= n_new >= 3'd2;",
+   "new": "            v1_q <= (n_left >= 2'd2) || (n_left == 2'd0 && n_pop >= 2'd2);"
+  },
+  {
+   "name": "both slots refilled with the head",
+   "old": "    assign w1 = (n_left >= 2'd2) ? l1 : (n_left == 2'd1) ? b0 : b1;",
+   "new": "    assign w1 = (n_left >= 2'd2) ? l1 : (n_left == 2'd1) ? b0 : b0;"
+  },
+  {
+   "name": "slot 0 refilled with the entry behind",
+   "old": "    assign w0 = (n_left != 2'd0) ? l0 : b0;",
+   "new": "    assign w0 = (n_left != 2'd0) ? l0 : b1;"
+  }
+ ]
+}

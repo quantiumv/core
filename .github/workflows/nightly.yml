@@ -1,0 +1,90 @@
+# Every night on dev: Verilator lint of the SoC and the SymbiYosys module proofs (verification/formal/pipe).
+# The whole-core riscv-formal checks are not here: they need more than a GitHub runner's 6 hours.
+# GitHub runs a schedule only from the default branch's copy of this file, so the nightly starts once this is on main.
+name: nightly
+
+on:
+  schedule:
+    - cron: '0 20 * * *'   # UTC
+  workflow_dispatch:
+  pull_request:            # only a pull request that changes this file, to try the change
+    paths: ['.github/workflows/nightly.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CHECKOUT_REF: ${{ github.event_name == 'schedule' && 'dev' || '' }}
+  OSS_CAD_SUITE: '2026-12-09'   # yosys, yosys-slang, sby, boolector, bitwuzla, verilator
+
+jobs:
+  lint:
+    if: github.event_name != 'schedule' || github.repository == 'quantiumv/core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+      - uses: YosysHQ/setup-oss-cad-suite@c7845bc0d335c8076aa22047e85972caa8a916df   # v4
+        with:
+          version: ${{ env.OSS_CAD_SUITE }}
+          github-token: ${{ github.token }}
+      - run: verilator --version
+      - name: Lint the core
+        run: bash verification/regress/lint.sh --core pipe
+      - name: Lint the reference core
+        if: ${{ !cancelled() }}
+        run: bash verification/regress/lint.sh --core ref
+
+  units:
+    if: github.event_name != 'schedule' || github.repository == 'quantiumv/core'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      units: ${{ steps.list.outputs.units }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+      - id: list
+        run: |
+          units=$(bash verification/formal/pipe/run.sh --list-units | jq -Rsc 'split("\n") | map(select(. != ""))')
+          echo "units=$units" | tee -a "$GITHUB_OUTPUT"
+
+  proof:
+    needs: units
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        unit: ${{ fromJSON(needs.units.outputs.units) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+          persist-credentials: false
+      - uses: YosysHQ/setup-oss-cad-suite@c7845bc0d335c8076aa22047e85972caa8a916df   # v4
+        with:
+          version: ${{ env.OSS_CAD_SUITE }}
+          github-token: ${{ github.token }}
+      - name: Prove ${{ matrix.unit }}
+        env:
+          UNIT: ${{ matrix.unit }}
+          QV_FORMAL_BUDGET: '19800'   # 5.5 h: a task still running then is reported as no answer, not as a failure
+        run: |
+          set -o pipefail
+          rc=0
+          bash verification/formal/pipe/run.sh --unit "$UNIT" -j 4 | tee proof.log || rc=$?
+          { echo "### $UNIT"; echo '```'; cat proof.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^[a-z0-9]+ +[a-z0-9_]+ +NO_ANSWER' proof.log | while read -r line; do
+            echo "::warning title=No answer::$line"
+          done || true
+          exit $rc

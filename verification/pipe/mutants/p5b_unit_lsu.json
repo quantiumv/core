@@ -135,8 +135,8 @@
   },
   {
    "name": "rd gets the new value",
-   "old": "else if (done_bus && !wb_mem_err_i && amo_q)  o_wb.value = old_q;",
-   "new": "else if (done_bus && !wb_mem_err_i && amo_q)  o_wb.value = amo_wdata >> {addr_q[2:0], 3'b000};"
+   "old": "else if (done_bus && !rsp_err && amo_q)  o_wb.value = old_q;",
+   "new": "else if (done_bus && !rsp_err && amo_q)  o_wb.value = amo_wdata >> {addr_q[2:0], 3'b000};"
   },
   {
    "name": "RVFI rdata is the raw word for an AMO",
@@ -150,8 +150,8 @@
   },
   {
    "name": "SC failure still writes",
-   "old": "wire start_raw = at_head && !misaligned_q && !pmp_deny && !sc_fail && pa_valid",
-   "new": "wire start_raw = at_head && !misaligned_q && !pmp_deny && pa_valid"
+   "old": "wire start_raw = go && !misaligned_q && !pmp_deny && !sc_fail && pa_valid",
+   "new": "wire start_raw = go && !misaligned_q && !pmp_deny && pa_valid"
   },
   {
    "name": "AMO write phase is a read",
@@ -205,8 +205,8 @@
   },
   {
    "name": "misaligned atomic reaches the bus",
-   "old": "wire start_raw = at_head && !misaligned_q && !pmp_deny && !sc_fail && pa_valid",
-   "new": "wire start_raw = at_head && (!misaligned_q || atomic_q) && !pmp_deny && !sc_fail && pa_valid"
+   "old": "wire start_raw = go && !misaligned_q && !pmp_deny && !sc_fail && pa_valid",
+   "new": "wire start_raw = go && (!misaligned_q || atomic_q) && !pmp_deny && !sc_fail && pa_valid"
   },
   {
    "name": "LR value not sign-extended",

@@ -1,0 +1,33 @@
+{
+ "dut": "design/pipe/qv_lsq2.sv",
+ "tb": "design/pipe/qv_lsq2_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_lsq2.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_lsq2_tb.PRE_XL=1",
+  "-Pqv_lsq2_tb.XL_FWD=1"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "the pre-translated page goes to engine 1 from slot 1's entry when it took slot 0",
+   "old": "assign o_eng1_ppn = e1_s0 ? ppn_s0 : ppn_q[send1_i];",
+   "new": "assign o_eng1_ppn = ppn_q[send1_i];"
+  },
+  {
+   "name": "slot 1 is taken as translated when only slot 0's lookup hit",
+   "old": "wire        xl_s1  = PRE_XL && s1_q && xl_q[send1_i];",
+   "new": "wire        xl_s1  = PRE_XL && s1_q && (xl_q[send1_i] || xl_q[send_i]);"
+  }
+ ]
+}

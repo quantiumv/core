@@ -1,0 +1,27 @@
+{
+ "dut": "design/pipe/qv_ras.sv",
+ "tb": "design/pipe/qv_ras_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_ras.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_ras_tb.OPS3=1"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "the shift stack ignores the third op",
+   "old": "                s_q   <= s_next3;\n                s_n_q <= s_next3_n;",
+   "new": "                s_q   <= s_next;\n                s_n_q <= s_next_n;"
+  }
+ ]
+}

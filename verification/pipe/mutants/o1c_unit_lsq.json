@@ -1,0 +1,52 @@
+{
+ "dut": "design/pipe/qv_lsq.sv",
+ "tb": "design/pipe/qv_lsq_opw_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_lsq.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_lsq_opw_tb.CYCLES=12000"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "the oldest queued op is offered with an operand missing",
+   "old": "\n                       && (sb.rdy || qv_opnd_byp(sb, bus, BM)));",
+   "new": ");"
+  },
+  {
+   "name": "a dispatch passes straight through with its operands missing",
+   "old": "wire in_ok = !OPW || (i_opa.rdy && i_opb.rdy);",
+   "new": "wire in_ok = 1'b1;"
+  },
+  {
+   "name": "a younger queued op is offered when the oldest waits",
+   "old": "o_eng_req.valid = has_q ? s_ok : (i_req.valid && in_ok);",
+   "new": "o_eng_req.valid = has_q ? 1'b1 : (i_req.valid && in_ok);"
+  },
+  {
+   "name": "the offer takes the registered value only (no same-cycle source)",
+   "old": "o_eng_req.a = qv_opnd_now(sa, bus, BM);",
+   "new": "o_eng_req.a = sa.value;"
+  },
+  {
+   "name": "a queued op's operand b never wakes",
+   "old": "opb_q[i] <= qv_opnd_wake(opb_q[i], bus);",
+   "new": "opb_q[i] <= opb_q[i];"
+  },
+  {
+   "name": "no dispatch-cycle capture",
+   "old": "opa_q[tail_i] <= qv_opnd_wake(i_opa, bus);",
+   "new": "opa_q[tail_i] <= i_opa;"
+  }
+ ]
+}

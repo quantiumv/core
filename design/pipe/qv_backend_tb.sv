@@ -14,21 +14,31 @@
  *     a reader, swept across every bubble length so the reader lands in
  *     the window between the older writer's commit and the younger's;
  *   - a long random stream over few registers (dense hazards) with
- *     random bubbles.
+ *     random bubbles;
+ *   - at every retirement, RVFI's source registers and the values
+ *     regfile0 holds for them in the commit cycle (O1.1: RVFI reads them
+ *     there), against the golden model's operands in program order.
  *
  * Run once per configuration via -P overrides (BYPASS_EN, SERIALIZE,
- * ROB_DEPTH, CSR_LATE).
+ * ROB_DEPTH, CSR_LATE, RS_DEPTH).
+ *
+ * Timing is measured where a uop reaches the ALU (exec_cyc): without the
+ * reservation station that is its dispatch cycle; with it a uop may
+ * dispatch into the station first.
  *
  * CSR_LATE (P10c): CSR reads that do not serialize, mixed into the stream. A
  * CSR op's rd value is the CSR file's, made at its commit (here a constant the
  * ALU's pass of the source never equals), so a dependent must wait for that
- * commit and read regfile0: never the bypass, never the ROB.
+ * commit and read regfile0: never the bypass, never the ROB. With the station
+ * (RS_DEPTH, O1) the dependent waits there instead, woken by the commit bus,
+ * and the independent uops behind it go first.
  */
 module qv_backend_tb #(
     parameter bit BYPASS_EN = 1'b1,
     parameter bit SERIALIZE = 1'b0,
     parameter int ROB_DEPTH = 8,
-    parameter bit CSR_LATE  = 1'b0
+    parameter bit CSR_LATE  = 1'b0,
+    parameter int RS_DEPTH  = 0
 );
     import qv_pkg::*;
 
@@ -53,7 +63,6 @@ module qv_backend_tb #(
     logic [63:0]             alloc_pc, alloc_next_pc;
     logic [31:0]             alloc_raw;
     logic [4:0]              alloc_rd;
-    rvfi_shadow_t            alloc_shadow, head_shadow;
     rob_ctrl_t               alloc_ctrl, head_ctrl;
     logic [QV_ROB_TAG_W-1:0] alloc_tag, l1_tag, l2_tag, head_tag, c_tag;
     logic                    l1_complete, l2_complete;
@@ -65,38 +74,47 @@ module qv_backend_tb #(
     logic                    rf_we, c_valid, c_rd_wen, commit_now;
     logic [4:0]              rf_sel, c_rd;
     logic [63:0]             rf_data, arch_pc, next_pc;
-    logic [63:0]             r_order, r_rs1_rdata, r_rs2_rdata, r_rd_wdata, r_pc_rdata, r_pc_wdata;
+    logic [63:0]             r_order, r_rd_wdata, r_pc_rdata, r_pc_wdata;
     logic [31:0]             r_insn;
     logic                    r_intr;
     logic [4:0]              r_rs1_addr, r_rs2_addr, r_rd_addr;
 
-    qv_issue #(.SERIALIZE(SERIALIZE), .BYPASS_EN(BYPASS_EN), .CSR_LATE(CSR_LATE)) issue0 (
+    wb_t c_bus;                           // commit's regfile write and tag: wakes the station's late operands
+    always_comb begin
+        c_bus       = '0;
+        c_bus.valid = rf_we;
+        c_bus.tag   = c_tag;
+        c_bus.value = rf_data;
+    end
+
+    qv_issue #(.SERIALIZE(SERIALIZE), .BYPASS_EN(BYPASS_EN), .CSR_LATE(CSR_LATE), .RS_DEPTH(RS_DEPTH)) issue0 (
         .clk(clk), .rst(rst), .i_flush(1'b0),
         .i_uop_valid(uop_valid), .i_uop(uop), .o_issue(issue),
         .o_rs1_sel(rs1_sel), .o_rs2_sel(rs2_sel), .i_rs1_data(rs1_data), .i_rs2_data(rs2_data),
         .o_alloc_valid(alloc_valid), .o_alloc_pc(alloc_pc), .o_alloc_raw(alloc_raw),
         .o_alloc_rd(alloc_rd), .o_alloc_rd_wen(alloc_rd_wen), .o_alloc_next_pc(alloc_next_pc),
-        .o_alloc_shadow(alloc_shadow), .o_alloc_ctrl(alloc_ctrl),
+        .o_alloc_ctrl(alloc_ctrl),
         .i_alloc_tag(alloc_tag), .i_alloc_ready(alloc_ready),
         .i_rob_empty(rob_empty),
         .o_lookup1_tag(l1_tag), .i_lookup1_complete(l1_complete), .i_lookup1_value(l1_value),
         .o_lookup2_tag(l2_tag), .i_lookup2_complete(l2_complete), .i_lookup2_value(l2_value),
         .i_wb(wb), .o_alu_req(fu_req), .o_bru_req(), .o_lsu_req(), .i_lsu_free(1'b1),
         .o_div_req(), .i_div_free(1'b1),
-        .i_commit_valid(c_valid), .i_commit_rd(c_rd), .i_commit_rd_wen(c_rd_wen), .i_commit_tag(c_tag)
+        .i_commit_valid(c_valid), .i_commit_rd(c_rd), .i_commit_rd_wen(c_rd_wen), .i_commit_tag(c_tag),
+        .i_wbc(c_bus)
     );
 
     qv_rob #(.ROB_DEPTH(ROB_DEPTH)) rob0 (
         .clk(clk), .rst(rst), .i_flush(1'b0),
         .i_alloc_valid(alloc_valid), .i_alloc_pc(alloc_pc), .i_alloc_raw(alloc_raw),
         .i_alloc_rd(alloc_rd), .i_alloc_rd_wen(alloc_rd_wen), .i_alloc_next_pc(alloc_next_pc),
-        .i_alloc_shadow(alloc_shadow), .i_alloc_ctrl(alloc_ctrl),
+        .i_alloc_ctrl(alloc_ctrl),
         .o_alloc_tag(alloc_tag), .o_alloc_ready(alloc_ready),
         .o_empty(rob_empty), .i_wb(wb), .i_wb2('0), .i_wb3('0),
         .i_lookup1_tag(l1_tag), .o_lookup1_complete(l1_complete), .o_lookup1_value(l1_value),
         .i_lookup2_tag(l2_tag), .o_lookup2_complete(l2_complete), .o_lookup2_value(l2_value),
         .o_head_valid(head_valid), .o_head_entry(head_entry), .o_head_tag(head_tag),
-        .o_head_shadow(head_shadow), .o_head_ctrl(head_ctrl), .i_commit_pop(commit_pop)
+        .o_head_ctrl(head_ctrl), .i_commit_pop(commit_pop)
     );
 
     qv_exu_alu exu0 (.clk(clk), .rst(rst), .i_flush(1'b0), .i_req(fu_req), .o_wb(wb));
@@ -104,7 +122,7 @@ module qv_backend_tb #(
     qv_commit commit0 (
         .clk(clk), .rst(rst),
         .i_head_valid(head_valid), .i_head_entry(head_entry), .i_head_tag(head_tag),
-        .i_head_shadow(head_shadow), .i_head_ctrl(head_ctrl), .i_lsu_res('0), .o_commit_pop(commit_pop),
+        .i_head_ctrl(head_ctrl), .i_lsu_res('0), .o_commit_pop(commit_pop),
         // no trap or mret ever reaches commit here; a CSR op (CSR_LATE only, read-only, not serializing) reads CSR_VAL
         .i_csr_rdata(CSR_VAL), .i_mtvec(64'b0), .i_mepc(64'b0), .i_fetch_idle(1'b1),
         .o_regfile_we(rf_we), .o_regfile_sel(rf_sel), .o_regfile_data(rf_data),
@@ -112,7 +130,6 @@ module qv_backend_tb #(
         .o_commit_now(commit_now), .o_pc(arch_pc), .o_next_pc(next_pc),
         .o_rvfi_order(r_order), .o_rvfi_insn(r_insn), .o_rvfi_intr(r_intr),
         .o_rvfi_rs1_addr(r_rs1_addr), .o_rvfi_rs2_addr(r_rs2_addr),
-        .o_rvfi_rs1_rdata(r_rs1_rdata), .o_rvfi_rs2_rdata(r_rs2_rdata),
         .o_rvfi_rd_addr(r_rd_addr), .o_rvfi_rd_wdata(r_rd_wdata),
         .o_rvfi_pc_rdata(r_pc_rdata), .o_rvfi_pc_wdata(r_pc_wdata)
     );
@@ -147,7 +164,12 @@ module qv_backend_tb #(
     uop_t        script     [0:MAXN-1];
     int          bubble     [0:MAXN-1];   // idle cycles before presenting this uop
     logic [63:0] exp_wdata  [0:MAXN-1];
-    logic [63:0] issue_cyc  [0:MAXN-1];
+    logic [4:0]  exp_rs1    [0:MAXN-1];   // RVFI's source registers (0 when unused) and their values in program order
+    logic [4:0]  exp_rs2    [0:MAXN-1];
+    logic [63:0] exp_rs1_v  [0:MAXN-1];
+    logic [63:0] exp_rs2_v  [0:MAXN-1];
+    logic [63:0] issue_cyc  [0:MAXN-1];   // dispatch (ROB allocation)
+    logic [63:0] exec_cyc   [0:MAXN-1];   // the request to the ALU
     logic [63:0] G [0:31];                // golden regfile
     int n_uops;
 
@@ -195,6 +217,10 @@ module qv_backend_tb #(
         y = golden_alu(u.alu_op, a, b);
         if (u.is_word) y = {{32{y[31]}}, y[31:0]};
         if (u.fu == QV_FU_CSR) y = CSR_VAL;                 // a read: rd is the CSR's value
+        exp_rs1[n_uops]   = u.rs1;
+        exp_rs2[n_uops]   = u.rs2;
+        exp_rs1_v[n_uops] = u.rs1_used ? G[u.rs1] : 64'd0;
+        exp_rs2_v[n_uops] = u.rs2_used ? G[u.rs2] : 64'd0;
         if (u.rd_wen && u.rd != 0) G[u.rd] = y;
         exp_wdata[n_uops] = (u.rd_wen && u.rd != 0) ? y : 64'd0;
         script[n_uops]    = u;
@@ -222,16 +248,35 @@ module qv_backend_tb #(
         end
     end
 
+    // where each uop reaches the ALU: its ROB tag (taken at dispatch) names it
+    int idx_of_tag [0:(1 << QV_ROB_TAG_W) - 1];
+    always @(posedge clk) begin
+        if (!rst && run_en) begin
+            if (uop_valid && issue) idx_of_tag[alloc_tag] <= k;
+            if (fu_req.valid)                                   // (sent straight on: dispatched this very cycle)
+                exec_cyc[(uop_valid && issue && fu_req.tag == alloc_tag) ? k : idx_of_tag[fu_req.tag]] <= cyc;
+        end
+    end
+
     // ---------------- retirement checker ----------------
+    // RVFI's source values are what core.sv's RISCV_FORMAL read ports give: regfile0 at the source registers in the
+    // commit cycle, before the edge writes this instruction's rd (read here in the active region, ahead of the NBA).
+    function automatic logic [63:0] rf_val(input logic [4:0] a);
+        return (a == 5'd0) ? 64'd0 : regfile0.gp_registers[a];
+    endfunction
     int n_ret, ret_errs;
     always @(posedge clk) begin
         if (!rst && run_en && commit_now) begin
             if (r_order != 64'(n_ret) || r_pc_rdata != 64'(4 * n_ret) || r_insn != 32'(n_ret)
-                    || r_rd_wdata != exp_wdata[n_ret] || r_pc_wdata != 64'(4 * n_ret + 4)) begin
+                    || r_rd_wdata != exp_wdata[n_ret] || r_pc_wdata != 64'(4 * n_ret + 4)
+                    || r_rs1_addr != exp_rs1[n_ret] || r_rs2_addr != exp_rs2[n_ret]
+                    || rf_val(r_rs1_addr) != exp_rs1_v[n_ret] || rf_val(r_rs2_addr) != exp_rs2_v[n_ret]) begin
                 ret_errs++;
                 if (ret_errs <= 5)
-                    $display("RETIRE MISMATCH #%0d: order=%0d pc=%h insn=%h rd_wdata=%h (exp %h)",
-                             n_ret, r_order, r_pc_rdata, r_insn, r_rd_wdata, exp_wdata[n_ret]);
+                    $display("RETIRE MISMATCH #%0d: order=%0d pc=%h insn=%h rd_wdata=%h (exp %h) rs1 x%0d=%h (exp x%0d=%h) rs2 x%0d=%h (exp x%0d=%h)",
+                             n_ret, r_order, r_pc_rdata, r_insn, r_rd_wdata, exp_wdata[n_ret],
+                             r_rs1_addr, rf_val(r_rs1_addr), exp_rs1[n_ret], exp_rs1_v[n_ret],
+                             r_rs2_addr, rf_val(r_rs2_addr), exp_rs2[n_ret], exp_rs2_v[n_ret]);
             end
             n_ret <= n_ret + 1;
         end
@@ -295,13 +340,13 @@ module qv_backend_tb #(
         for (i = 1; i <= 3; i++) begin
             if (SERIALIZE)
                 check($sformatf("D1.%0d: serialized -- issues only after the producer retires", i),
-                      64'(issue_cyc[i] - issue_cyc[i-1] >= 3), 64'd1);
+                      64'(exec_cyc[i] - exec_cyc[i-1] >= 3), 64'd1);
             else if (BYPASS_EN)
                 check($sformatf("D1.%0d: bypass -- dependent issues the very next cycle", i),
-                      issue_cyc[i] - issue_cyc[i-1], 64'd1);
+                      exec_cyc[i] - exec_cyc[i-1], 64'd1);
             else
                 check($sformatf("D1.%0d: no bypass -- dependent stalls exactly one cycle", i),
-                      issue_cyc[i] - issue_cyc[i-1], 64'd2);
+                      exec_cyc[i] - exec_cyc[i-1], 64'd2);
         end
 
         // ---- D2: independent back-to-back -- never stalls ----
@@ -309,7 +354,7 @@ module qv_backend_tb #(
         for (i = 0; i < 8; i++) push(mk(`ADD, 5'(8 + i), 0, 0, 64'(i), 0, 0, 64'(100)), 0);
         run_script("D2", 200);
         if (!SERIALIZE)
-            check("D2: 8 independent uops issue on 8 consecutive cycles", issue_cyc[7] - issue_cyc[0], 64'd7);
+            check("D2: 8 independent uops issue on 8 consecutive cycles", exec_cyc[7] - exec_cyc[0], 64'd7);
 
         // ---- D3: WAW then a reader, swept across bubble lengths ----
         for (gap = 0; gap <= 6; gap++) begin
@@ -336,13 +381,13 @@ module qv_backend_tb #(
             push(mk(`ADD, 8, 0, 0, 64'd9, 0, 0, 64'd0), 0);       // independent
             run_script("C1", 200);
             check("C1: the dependent waits for the CSR op's commit (no bypass, no ROB read)",
-                  64'(issue_cyc[2] - issue_cyc[1] >= 3), 64'd1);
+                  64'(exec_cyc[2] - exec_cyc[1] >= 3), 64'd1);
             // the same through rs2 alone, right behind the CSR op
             begin_script();
             push(mk_csrr(5), 0);                                  // x5 = the CSR
             push(mk(`SUB, 7, 0, 0, 64'd0, 5, 1, 0), 0);           // x7 = 0 - x5   (rs2)
             run_script("C1b", 200);
-            check("C1b: the rs2 dependent waits for the CSR op's commit", 64'(issue_cyc[1] - issue_cyc[0] >= 3), 64'd1);
+            check("C1b: the rs2 dependent waits for the CSR op's commit", 64'(exec_cyc[1] - exec_cyc[0] >= 3), 64'd1);
             // a younger writer of the same register replaces the late claim
             begin_script();
             push(mk_csrr(5), 0);
@@ -351,7 +396,20 @@ module qv_backend_tb #(
             run_script("C2", 200);
             if (BYPASS_EN)
                 check("C2: a younger plain writer's claim is not late (bypassed the next cycle)",
-                      issue_cyc[2] - issue_cyc[1], 64'd1);
+                      exec_cyc[2] - exec_cyc[1], 64'd1);
+            // C4: the dependent of a CSR op behind it, then independent uops. In order they wait for it; with the
+            // station the dependent waits there (woken by the commit bus) and the independent ones go first.
+            begin_script();
+            push(mk_csrr(5), 0);                                  // x5 = the CSR
+            push(mk(`ADD, 6, 5, 1, 0, 0, 0, 64'd1), 0);           // x6 = x5 + 1, waits for the CSR op's commit
+            for (i = 0; i < 4; i++) push(mk(`ADD, 5'(8 + i), 0, 0, 64'(i), 0, 0, 64'd100), 0);
+            run_script("C4", 200);
+            if (RS_DEPTH > 0) begin
+                check("C4: the dependent dispatches right behind the CSR op (into the station)",
+                      issue_cyc[1] - issue_cyc[0], 64'd1);
+                check("C4: an independent uop behind it reaches the ALU first", 64'(exec_cyc[2] < exec_cyc[1]), 64'd1);
+            end else
+                check("C4: in order, the independent uops wait for the dependent", 64'(exec_cyc[2] > exec_cyc[1]), 64'd1);
             // a random stream with CSR reads among the ALU ops
             begin_script();
             for (i = 0; i < 1500; i++) begin

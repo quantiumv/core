@@ -1,0 +1,47 @@
+{
+ "dut": "design/pipe/qv_pkg.sv",
+ "tb": "design/pipe/qv_lsq_opw_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_lsq.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_lsq_opw_tb.CYCLES=12000"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "a late operand wakes on a unit's writeback",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, QV_BM_ALL);"
+  },
+  {
+   "name": "no same-cycle source off the LSU's writeback",
+   "old": "return !o.late && (qv_bus_hit(b, o.tag, m) != '0);",
+   "new": "return !o.late && (qv_bus_hit(b, o.tag, m & ~QV_BM_LSU) != '0);"
+  },
+  {
+   "name": "the same-cycle value is not taken off ALU port 0",
+   "old": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m));",
+   "new": "return o.rdy ? o.value : qv_bus_val(b, qv_bus_hit(b, o.tag, m & ~QV_NB'(1 << QV_BI_ALU)));"
+  },
+  {
+   "name": "the divider's writeback wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : (QV_BM_ALL & ~QV_NB'(1 << QV_BI_DIV)));"
+  },
+  {
+   "name": "the commit bus wakes nothing",
+   "old": "h = qv_bus_hit(b, o.tag, o.late ? QV_BM_CMT : QV_BM_ALL);",
+   "new": "h = qv_bus_hit(b, o.tag, o.late ? '0 : (QV_BM_ALL & ~QV_BM_CMT));"
+  }
+ ]
+}

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 /*
- * qv_commit -- retires the ROB head, one instruction per cycle, and owns
+ * qv_commit -- retires the ROB head (and, with COMMIT_W 2 or 3, the entries behind it in the same cycle when the
+ * group rules below allow: O4, W3e), and owns
  * every architectural side effect: the regfile0 write, csr_file0's side
  * channels (CSR read/write, trap, mret, retirement count), the
  * producer-table release back to issue, the architectural PC, redirects,
@@ -37,10 +38,10 @@
  * nonzero rd, pc_wdata is the real next pc (trap vector, mepc, or the
  * entry's own), intr flags a retirement whose pc doesn't follow the
  * previous one's pc_wdata, mode is the privilege the instruction ran at
- * and ixl is fixed (64-bit). Source
- * operands come from the values issue captured (rvfi_shadow_t), since
- * regfile0's read ports aren't free to re-read them here; memory fields
- * come from the LSU's result for a memory op and are 0 otherwise.
+ * and ixl is fixed (64-bit). The source registers come from the ROB, and
+ * their values are the operands the instruction's unit took, which core.sv
+ * keeps by ROB index (RISCV_FORMAL only); memory fields come from the
+ * LSU's result for a memory op and are 0 otherwise.
  *
  * Interrupts are sampled exactly as ref_core.sv does: only in the cycle after
  * a retirement (commit_q), from the live mip/mie/mideleg/mstatus/privilege
@@ -85,7 +86,8 @@
  * below), since only a retirement may change either.
  */
 module qv_commit #(
-    parameter logic [63:0] RESET_PC = 64'h0
+    parameter logic [63:0] RESET_PC = 64'h0,
+    parameter int          COMMIT_W = 1          // O4: 2 (W3e: or 3) retire the entries behind the head when they may
 ) (
     input  logic                             clk,
     input  logic                             rst,
@@ -96,10 +98,30 @@ module qv_commit #(
     input  qv_pkg::rob_entry_t               i_head_entry,
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_head_tag,
-    input  qv_pkg::rvfi_shadow_t             i_head_shadow,
     input  qv_pkg::rob_ctrl_t                i_head_ctrl,
     input  qv_pkg::lsu_res_t                 i_lsu_res,     // the head's, when it's a memory op
     output logic                             o_commit_pop,
+    // O4 (COMMIT_W 2): the entry behind the head, and its LSU result (i_lsu_res1_ok: when it is a memory op, this
+    // is its result); o_commit_pop2 retires it with the head. The defaults are a core that retires one.
+    input  logic                             i_head1_valid = 1'b0,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  qv_pkg::rob_entry_t               i_head1_entry = '0,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_head1_tag = '0,
+    input  qv_pkg::rob_ctrl_t                i_head1_ctrl = '0,
+    input  qv_pkg::lsu_res_t                 i_lsu_res1 = '0,
+    input  logic                             i_lsu_res1_ok = 1'b0,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic                             o_commit_pop2,
+    // W3e (COMMIT_W 3): the entry two behind the head, likewise (i_lsu_res2: when it is a memory op, its result)
+    input  logic                             i_head2_valid = 1'b0,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  qv_pkg::rob_entry_t               i_head2_entry = '0,
+    input  logic [qv_pkg::QV_ROB_TAG_W-1:0]  i_head2_tag = '0,
+    input  qv_pkg::rob_ctrl_t                i_head2_ctrl = '0,
+    input  qv_pkg::lsu_res_t                 i_lsu_res2 = '0,
+    input  logic                             i_lsu_res2_ok = 1'b0,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic                             o_commit_pop3,
 
     // LR/SC reservation, read by the LSU when an SC becomes the head
     output logic                             o_res_valid,
@@ -108,6 +130,12 @@ module qv_commit #(
     output logic                             o_regfile_we,
     output logic [4:0]                       o_regfile_sel,
     output logic [63:0]                      o_regfile_data,
+    output logic                             o_regfile2_we,     // O4: the second retirement's write (regfile0 port 2)
+    output logic [4:0]                       o_regfile2_sel,
+    output logic [63:0]                      o_regfile2_data,
+    output logic                             o_regfile3_we,     // W3e: the third's (regfile0 port 3)
+    output logic [4:0]                       o_regfile3_sel,
+    output logic [63:0]                      o_regfile3_data,
 
     output logic                             o_commit_valid,
     output logic [4:0]                       o_commit_rd,
@@ -120,6 +148,18 @@ module qv_commit #(
     output logic [63:0]                      o_fprf_data,
     output logic [4:0]                       o_fp_accrue,
     output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_commit_tag,
+    // O4: the second retirement, for issue's producer tables (its rd, as o_commit_* are the first's)
+    output logic                             o_commit2_valid,
+    output logic [4:0]                       o_commit2_rd,
+    output logic                             o_commit2_rd_wen,
+    output logic                             o_commit2_rd_fp,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_commit2_tag,
+    // W3e: the third retirement, likewise
+    output logic                             o_commit3_valid,
+    output logic [4:0]                       o_commit3_rd,
+    output logic                             o_commit3_rd_wen,
+    output logic                             o_commit3_rd_fp,
+    output logic [qv_pkg::QV_ROB_TAG_W-1:0]  o_commit3_tag,
 
     // csr_file0
     output logic [11:0]                      o_csr_addr,
@@ -127,6 +167,8 @@ module qv_commit #(
     output logic                             o_csr_we,
     output logic [63:0]                      o_csr_wdata,
     output logic                             o_instr_retired,
+    output logic                             o_instr_retired2,  // O4: a second retirement this cycle (minstret)
+    output logic                             o_instr_retired3,  // W3e: a third
     output logic                             o_trap_taken,
     output logic [63:0]                      o_trap_cause,
     output logic [63:0]                      o_trap_val,
@@ -187,10 +229,13 @@ module qv_commit #(
     // The store buffer. A posted store (the LSU completed it without the bus) retires only when the buffer has room
     // and is pushed in the cycle it retires. FENCE.I and an EBREAK wait for the buffer to be empty: FENCE.I so that
     // the instructions it refetches are the stored ones, EBREAK because tests and debuggers treat it as the end of
-    // the program and read memory then (a core that restarted at mtvec before the drain would hide the stores).
+    // the program and read memory then (a core that restarted at mtvec before the drain would hide the stores); so
+    // does a FENCE that orders writes before reads (below).
     input  logic                             i_sb_ready = 1'b1,
     input  logic                             i_sb_empty = 1'b1,
     output logic                             o_sb_push,
+    output logic                             o_sb_push1,        // O4: ... and the store pushed is the second retirement's
+    output logic                             o_sb_push2,        // W3e: ... the third's
     // Branch target buffer training, from architectural outcomes only: a retiring branch or jump with its target in
     // the encoding or in a register (not a return), outside a Program Buffer run. taken says whether it went to the
     // target; a conditional branch that fell through removes its own entry; cross: a 32-bit instruction that starts in
@@ -225,8 +270,6 @@ module qv_commit #(
     output logic                             o_rvfi_intr,
     output logic [4:0]                       o_rvfi_rs1_addr,
     output logic [4:0]                       o_rvfi_rs2_addr,
-    output logic [63:0]                      o_rvfi_rs1_rdata,
-    output logic [63:0]                      o_rvfi_rs2_rdata,
     output logic [4:0]                       o_rvfi_rd_addr,
     output logic [63:0]                      o_rvfi_rd_wdata,
     output logic [63:0]                      o_rvfi_pc_rdata,
@@ -239,7 +282,42 @@ module qv_commit #(
     // F/D, not standard RVFI: the FP register this retirement wrote
     output logic                             o_rvfi_frd_wvalid,
     output logic [4:0]                       o_rvfi_frd_addr,
-    output logic [63:0]                      o_rvfi_frd_wdata
+    output logic [63:0]                      o_rvfi_frd_wdata,
+    // O4: RVFI channel 1, the second retirement (valid: o_commit_pop2). Never a trap, an interrupt or an FP
+    // register write beside another FP state change.
+    output logic [63:0]                      o_rvfi1_order,
+    output logic [31:0]                      o_rvfi1_insn,
+    output logic [4:0]                       o_rvfi1_rs1_addr,
+    output logic [4:0]                       o_rvfi1_rs2_addr,
+    output logic [4:0]                       o_rvfi1_rd_addr,
+    output logic [63:0]                      o_rvfi1_rd_wdata,
+    output logic [63:0]                      o_rvfi1_pc_rdata,
+    output logic [63:0]                      o_rvfi1_pc_wdata,
+    output logic [63:0]                      o_rvfi1_mem_addr,
+    output logic [7:0]                       o_rvfi1_mem_rmask,
+    output logic [7:0]                       o_rvfi1_mem_wmask,
+    output logic [63:0]                      o_rvfi1_mem_rdata,
+    output logic [63:0]                      o_rvfi1_mem_wdata,
+    output logic                             o_rvfi1_frd_wvalid,
+    output logic [4:0]                       o_rvfi1_frd_addr,
+    output logic [63:0]                      o_rvfi1_frd_wdata,
+    // W3e: RVFI channel 2, the third retirement (valid: o_commit_pop3), as channel 1
+    output logic [63:0]                      o_rvfi2_order,
+    output logic [31:0]                      o_rvfi2_insn,
+    output logic [4:0]                       o_rvfi2_rs1_addr,
+    output logic [4:0]                       o_rvfi2_rs2_addr,
+    output logic [4:0]                       o_rvfi2_rd_addr,
+    output logic [63:0]                      o_rvfi2_rd_wdata,
+    output logic [63:0]                      o_rvfi2_pc_rdata,
+    output logic [63:0]                      o_rvfi2_pc_wdata,
+    output logic [63:0]                      o_rvfi2_mem_addr,
+    output logic [7:0]                       o_rvfi2_mem_rmask,
+    output logic [7:0]                       o_rvfi2_mem_wmask,
+    output logic [63:0]                      o_rvfi2_mem_rdata,
+    output logic [63:0]                      o_rvfi2_mem_wdata,
+    output logic                             o_rvfi2_frd_wvalid,
+    output logic [4:0]                       o_rvfi2_frd_addr,
+    output logic [63:0]                      o_rvfi2_frd_wdata
 );
     import qv_pkg::*;
 
@@ -307,10 +385,22 @@ module qv_commit #(
     assign o_dbg_cause         = ebreak_entry ? 3'd1 : trigger_entry ? 3'd2 : i_dbg_stepping ? 3'd4 : 3'd3;
 
     wire sb_posted      = (i_head_ctrl.cls == QV_FU_LSU) && !i_head_ctrl.xcpt && i_lsu_res.posted;
-    wire sb_drain_first = is_fence_i || (is_sys && i_head_ctrl.sys_op == QV_SYS_EBREAK);
+    // A FENCE whose predecessor set has W and successor set has R (not FENCE.TSO, which leaves W->R open) waits too:
+    // a younger load from RAM would otherwise read memory while an older store to another dword is still buffered,
+    // which another master (the Debug Module's SBA) can see. W->W and the I/O orders hold already: the buffer drains
+    // in order, and every access it does not take waits for it to be empty. FENCE retires as an ALU no-op.
+    wire is_fence_wr    = (i_head_ctrl.cls == QV_FU_ALU) && !i_head_ctrl.xcpt && !i_head_ctrl.trig_exc
+                          && (i_head_entry.raw[6:0] == 7'b0001111) && (i_head_entry.raw[14:12] == 3'b000)
+                          && i_head_entry.raw[24] && i_head_entry.raw[21] && (i_head_entry.raw[31:28] != 4'b1000);
+    wire sb_drain_first = is_fence_i || (is_sys && i_head_ctrl.sys_op == QV_SYS_EBREAK) || is_fence_wr;
     wire sb_ok          = (!sb_posted || i_sb_ready) && (!sb_drain_first || i_sb_empty);
     wire commit = head_ready && (!is_fence_i || i_fetch_idle) && sb_ok && !irq && !halt_take && !head_dbg_entry;
-    assign o_sb_push = commit && sb_posted;
+    // O4, W3: the slots of the commit group, the head in slot 0 (see "the commit group" below); ret[k]: slot k retires
+    localparam int NS = 3;                               // slots the group rules are written for; COMMIT_W are used
+    logic [NS-1:0] ret, s_post;
+    assign o_sb_push1 = ret[1] && s_post[1];
+    assign o_sb_push  = |(ret & s_post);
+    assign o_sb_push2 = ret[2] && s_post[2];
     always_ff @(posedge clk) begin
         if (rst) commit_q <= 1'b0;
         else     commit_q <= commit;
@@ -397,24 +487,124 @@ module qv_commit #(
     assign o_commit_pop = commit;
     assign o_commit_now = commit;
 
+    // The predictors train on the head, or (O4) on a younger retirement of the group when that is the branch or
+    // jump: a group never holds two (below), and a group's older members always retire cleanly, outside a Program
+    // Buffer run.
+    // the group's slots: entry, control, LSU result, tag (one name per slot: Icarus cannot select a member of an
+    // indexed array element)
+    /* verilator lint_off UNUSEDSIGNAL */
+    rob_entry_t he0, he1, he2;
+    rob_ctrl_t  hc0, hc1, hc2;
+    lsu_res_t   hr0, hr1, hr2;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [QV_ROB_TAG_W-1:0] ht1, ht2;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [NS-1:0] hv, hrok;                     // (bit 0, the head's, is not looked at)
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [NS-1:0] s_ctl;
+    /* verilator lint_off UNUSEDSIGNAL */
+    rob_entry_t t_entry;                         // its pc, raw and next pc
+    /* verilator lint_on UNUSEDSIGNAL */
+    assign t_entry = (ret[2] && s_ctl[2]) ? he2 : (ret[1] && s_ctl[1]) ? he1 : he0;
+
     // ---------------- branch target buffer training ----------------
-    wire [1:0]  h_kind = qv_ctl_kind(i_head_entry.raw);
-    wire        h_rvc  = i_head_entry.raw[1:0] != 2'b11;
+    wire [1:0]  h_kind = qv_ctl_kind(t_entry.raw);
+    wire        h_rvc  = t_entry.raw[1:0] != 2'b11;
     assign o_btb_upd_valid = commit && !faulted && !i_pb_active && (h_kind == 2'd1 || h_kind == 2'd2);
-    assign o_btb_upd_cross = !h_rvc && i_head_entry.pc[2:1] == 2'b11;
+    assign o_btb_upd_cross = !h_rvc && t_entry.pc[2:1] == 2'b11;
 
     // ---------------- branch history table training ----------------
-    assign o_bht_upd_valid = commit && !faulted && !i_pb_active && qv_is_cond(i_head_entry.raw);
-    assign o_bht_upd_taken = i_head_entry.next_pc != i_head_entry.pc + (h_rvc ? 64'd2 : 64'd4);
+    assign o_bht_upd_valid = commit && !faulted && !i_pb_active && qv_is_cond(t_entry.raw);
+    assign o_bht_upd_taken = t_entry.next_pc != t_entry.pc + (h_rvc ? 64'd2 : 64'd4);
 
     // ---------------- return-address stack ----------------
     wire h_retires = commit && !faulted && !i_pb_active;
-    assign o_ras_push = h_retires && qv_is_call(i_head_entry.raw);
-    assign o_ras_addr = i_head_entry.pc + (h_rvc ? 64'd2 : 64'd4);
+    assign o_ras_push = h_retires && qv_is_call(t_entry.raw);
+    assign o_ras_addr = t_entry.pc + (h_rvc ? 64'd2 : 64'd4);
     assign o_ras_pop  = h_retires && h_kind == 2'd3;
-    assign o_btb_upd_pc    = i_head_entry.pc;
-    assign o_btb_upd_tgt   = i_head_entry.next_pc;
-    assign o_btb_upd_taken = (h_kind == 2'd2) || (i_head_entry.next_pc != i_head_entry.pc + (h_rvc ? 64'd2 : 64'd4));
+    assign o_btb_upd_pc    = t_entry.pc;
+    assign o_btb_upd_tgt   = t_entry.next_pc;
+    assign o_btb_upd_taken = (h_kind == 2'd2) || (t_entry.next_pc != t_entry.pc + (h_rvc ? 64'd2 : 64'd4));
+
+    // ---------------- the commit group (O4, W3) ----------------
+    // With COMMIT_W above 1, the entries behind the head retire in the same cycle, in order, while none has anything
+    // the one-wide rules order around a retirement. Every member but the last may be followed (s_pl): the head
+    // commits, takes no trap and no Debug Mode entry (commit excludes those), is no CSR, system, serializing, FENCE,
+    // atomic or mispredicted op, and runs outside a Program Buffer run and a single step (both retire one at a time);
+    // a younger member is not mispredicted. Each younger member (s_ok): complete, no fault marker, trigger mark or
+    // memory fault, none of those classes either, its memory result at hand (hrok), and, against every older member
+    // (s_grp): at most one posted store a group (and room for it), one branch or jump (the predictors train once),
+    // one write of FP state (one FP register write port, one fflags and FS update). The sample point follows the
+    // group, so nothing an interrupt or a halt could take sits between two of its members. Slot 2 retires only with
+    // COMMIT_W 3.
+    assign he0 = i_head_entry;   assign hc0 = i_head_ctrl;   assign hr0 = i_lsu_res;
+    assign he1 = i_head1_entry;  assign hc1 = i_head1_ctrl;  assign hr1 = i_lsu_res1;  assign ht1 = i_head1_tag;
+    assign he2 = i_head2_entry;  assign hc2 = i_head2_ctrl;  assign hr2 = i_lsu_res2;  assign ht2 = i_head2_tag;
+    assign hv   = {i_head2_valid, i_head1_valid, i_head_valid};
+    assign hrok = {i_lsu_res2_ok, i_lsu_res1_ok, 1'b1};
+    logic [NS-1:0] s_fpw, s_stc, s_mp, s_lsu;
+    logic [63:0]   s_pc [NS], s_npc [NS];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [NS-1:0] s_ok, s_grp;                  // (bit 0, the head's, is not looked at)
+    logic [NS-1:0] s_pl;                         // (nor the last slot's)
+    /* verilator lint_on UNUSEDSIGNAL */
+    for (genvar k = 0; k < NS; k++) begin : g_slot
+        /* verilator lint_off UNUSEDSIGNAL */
+        rob_entry_t e;
+        rob_ctrl_t  c;
+        lsu_res_t   r;
+        /* verilator lint_on UNUSEDSIGNAL */
+        assign e = (k == 0) ? he0 : (k == 1) ? he1 : he2;
+        assign c = (k == 0) ? hc0 : (k == 1) ? hc1 : hc2;
+        assign r = (k == 0) ? hr0 : (k == 1) ? hr1 : hr2;
+        wire s_fence  = e.raw[6:0] == 7'b0001111;
+        wire s_atomic = e.raw[6:0] == 7'b0101111;
+        assign s_lsu[k]  = (c.cls == QV_FU_LSU) && !c.xcpt;
+        assign s_ctl[k]  = qv_ctl_kind(e.raw) != 2'd0;
+        assign s_fpw[k]  = (c.rd_fp && e.rd_wen) || (c.cls == QV_FU_FPU);
+        assign s_post[k] = s_lsu[k] && r.posted;
+        assign s_stc[k]  = c.is_store_class;
+        assign s_mp[k]   = e.mispredict && !e.recovered;
+        assign s_pc[k]   = e.pc;
+        assign s_npc[k]  = e.next_pc;
+        if (k == 0) begin : g_head
+            assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize
+                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;
+            assign s_ok[k]  = 1'b1;
+            assign s_grp[k] = 1'b1;
+            assign ret[k]   = commit;
+        end else begin : g_young
+            assign s_pl[k]  = !e.mispredict;
+            assign s_ok[k]  = hv[k] && e.complete && !c.xcpt && !c.trig_exc && !c.trig_debug
+                              && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize
+                              && !s_fence && !s_atomic && (!s_lsu[k] || (hrok[k] && !r.xcpt))
+                              && (!s_post[k] || i_sb_ready);
+            assign s_grp[k] = !(s_post[k] && |s_post[k-1:0]) && !(s_ctl[k] && |s_ctl[k-1:0])
+                              && !(s_fpw[k] && |s_fpw[k-1:0]);
+            assign ret[k]   = (k < COMMIT_W) && commit && &s_pl[k-1:0] && &s_ok[k:1] && &s_grp[k:1];
+        end
+    end
+    assign o_commit_pop2   = ret[1];
+    assign o_instr_retired2 = ret[1];           // a group retires outside Debug Mode, so stopcount never applies
+
+    assign o_regfile2_we   = ret[1] && he1.rd_wen && !hc1.rd_fp;     // never a trap
+    assign o_regfile2_sel  = he1.rd;
+    assign o_regfile2_data = he1.value;
+    assign o_commit2_valid  = ret[1];
+    assign o_commit2_rd     = he1.rd;
+    assign o_commit2_rd_wen = he1.rd_wen;
+    assign o_commit2_rd_fp  = hc1.rd_fp;
+    assign o_commit2_tag    = ht1;
+    assign o_commit_pop3    = ret[2];
+    assign o_instr_retired3 = ret[2];
+    assign o_regfile3_we   = ret[2] && he2.rd_wen && !hc2.rd_fp;
+    assign o_regfile3_sel  = he2.rd;
+    assign o_regfile3_data = he2.value;
+    assign o_commit3_valid  = ret[2];
+    assign o_commit3_rd     = he2.rd;
+    assign o_commit3_rd_wen = he2.rd_wen;
+    assign o_commit3_rd_fp  = hc2.rd_fp;
+    assign o_commit3_tag    = ht2;
 
     // ---------------- LR/SC reservation ----------------
     // Set by a clean LR, to the address it loaded. Cleared by retiring any
@@ -430,8 +620,8 @@ module qv_commit #(
         end else if (commit && i_head_ctrl.is_lr && !is_trap) begin
             res_valid_q <= 1'b1;
             res_addr_q  <= i_lsu_res.vaddr;
-        end else if (commit && i_head_ctrl.is_store_class) begin
-            res_valid_q <= 1'b0;
+        end else if (|(ret & s_stc)) begin
+            res_valid_q <= 1'b0;                     // (an LR never retires behind another, a store may)
         end
     end
     assign o_res_valid = res_valid_q;
@@ -449,10 +639,15 @@ module qv_commit #(
     assign o_commit_rd_wen = i_head_entry.rd_wen;
     assign o_commit_rd_fp  = rd_fp;
 
-    assign o_fprf_we   = commit && writes_rd && rd_fp;
-    assign o_fprf_sel  = i_head_entry.rd;
-    assign o_fprf_data = i_head_entry.value;
-    assign o_fp_accrue = (commit && !faulted && i_head_ctrl.cls == QV_FU_FPU) ? i_head_entry.fflags : 5'b0;
+    // one FP register write and one fflags accrual a cycle: a group writes FP state at most once (above)
+    wire [NS-1:1] fp_w = ret[NS-1:1] & s_fpw[NS-1:1];             // ... by a younger member
+    assign o_fprf_we   = (commit && writes_rd && rd_fp) || (fp_w[1] && he1.rd_wen && hc1.rd_fp)
+                       || (fp_w[2] && he2.rd_wen && hc2.rd_fp);
+    assign o_fprf_sel  = fp_w[2] ? he2.rd : fp_w[1] ? he1.rd : he0.rd;
+    assign o_fprf_data = fp_w[2] ? he2.value : fp_w[1] ? he1.value : he0.value;
+    assign o_fp_accrue = (commit && !faulted && hc0.cls == QV_FU_FPU) ? he0.fflags
+                       : (fp_w[1] && hc1.cls == QV_FU_FPU) ? he1.fflags
+                       : (fp_w[2] && hc2.cls == QV_FU_FPU) ? he2.fflags : 5'b0;
     assign o_commit_tag    = i_head_tag;
 
     // ---------------- next pc / redirect ----------------
@@ -464,6 +659,18 @@ module qv_commit #(
         else if (sret_fx) actual_next_pc = i_sepc;
         else              actual_next_pc = i_head_entry.next_pc;
     end
+    // probes read by name from outside (lockstep_side.sv: h_fpw; perf_common.svh: plain1): the head writes FP
+    // state; the head retires and may be followed
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire h_fpw  = s_fpw[0];
+    wire plain1 = (COMMIT_W > 1) && commit && s_pl[0];
+    /* verilator lint_on UNUSEDSIGNAL */
+    // the group's last member: its next pc is where the architectural pc goes; and how many retire
+    wire [63:0] last_next_pc = ret[2] ? he2.next_pc : ret[1] ? he1.next_pc : actual_next_pc;
+    wire [1:0]  n_ret        = 2'(ret[0]) + 2'(ret[1]) + 2'(ret[2]);
+    // a younger member that recovered at execute redirected fetch already; one that did not redirects now (it is
+    // the group's last: a mispredicted member is never followed)
+    wire        young_redir  = |(ret[NS-1:1] & s_mp[NS-1:1]);
 
     // privilege after this retirement; trap wins over xRET, as in ref_core.sv
     always_ff @(posedge clk) begin
@@ -484,10 +691,13 @@ module qv_commit #(
     wire [63:0] irq_vector = {irq_tvec[63:2], 2'b00} + ((irq_tvec[1:0] == 2'b01) ? {58'b0, int_cause, 2'b00} : 64'b0);
     // A debug entry redirects to the architectural pc (fetch is held, so it only records it and everything
     // in flight is flushed); a resume restarts at the live dpc.
+    // (O4) a group redirects only for its last, a mispredicted branch: its older members can do none of these
+    // (O3) a mispredict recovered at execute has redirected fetch already: none for it here
     assign o_redirect_valid = irq || halt_take || head_dbg_entry || i_dbg_resume
-                              || (commit && (trap_fx || mret_fx || sret_fx || i_head_entry.mispredict
-                                             || i_head_ctrl.serialize));
-    assign o_redirect_pc    = irq ? irq_vector : (halt_take || head_dbg_entry) ? arch_pc_q : i_dbg_resume ? i_dpc : actual_next_pc;
+                              || (commit && (trap_fx || mret_fx || sret_fx || s_mp[0] || i_head_ctrl.serialize))
+                              || young_redir;
+    assign o_redirect_pc    = irq ? irq_vector : (halt_take || head_dbg_entry) ? arch_pc_q : i_dbg_resume ? i_dpc
+                            : last_next_pc;
     assign o_redirect_ctx   = irq || (commit && (trap_fx || mret_fx || sret_fx || i_head_ctrl.serialize));
 
     // architectural PC: the next instruction to retire
@@ -495,7 +705,7 @@ module qv_commit #(
         if (rst)                arch_pc_q <= RESET_PC;
         else if (irq)           arch_pc_q <= irq_vector;
         else if (i_dbg_resume)  arch_pc_q <= i_dpc;
-        else if (commit)        arch_pc_q <= actual_next_pc;
+        else if (commit)        arch_pc_q <= last_next_pc;
     end
     assign o_pc      = arch_pc_q;
     assign o_next_pc = actual_next_pc;
@@ -507,8 +717,8 @@ module qv_commit #(
             order_q         <= 64'b0;
             prev_pc_wdata_q <= RESET_PC;
         end else if (commit) begin
-            order_q         <= order_q + 64'd1;
-            prev_pc_wdata_q <= actual_next_pc;
+            order_q         <= order_q + 64'(n_ret);
+            prev_pc_wdata_q <= last_next_pc;
         end
     end
 
@@ -516,10 +726,8 @@ module qv_commit #(
     assign o_rvfi_insn      = i_head_entry.raw;
     assign o_rvfi_trap      = commit && trap_fx;
     assign o_rvfi_intr      = commit && (i_head_entry.pc != prev_pc_wdata_q);
-    assign o_rvfi_rs1_addr  = i_head_shadow.rs1_addr;
-    assign o_rvfi_rs2_addr  = i_head_shadow.rs2_addr;
-    assign o_rvfi_rs1_rdata = i_head_shadow.rs1_rdata;
-    assign o_rvfi_rs2_rdata = i_head_shadow.rs2_rdata;
+    assign o_rvfi_rs1_addr  = i_head_ctrl.rvfi_rs1;      // their values: kept by core.sv
+    assign o_rvfi_rs2_addr  = i_head_ctrl.rvfi_rs2;
     assign o_rvfi_rd_addr   = (writes_rd && !rd_fp) ? i_head_entry.rd : 5'b0;
     assign o_rvfi_rd_wdata  = (writes_rd && !rd_fp && i_head_entry.rd != 5'b0) ? rd_value : 64'b0;
     assign o_rvfi_frd_wvalid = commit && writes_rd && rd_fp;
@@ -533,4 +741,48 @@ module qv_commit #(
     assign o_rvfi_mem_wmask = is_lsu ? i_lsu_res.mem_wmask : 8'b0;
     assign o_rvfi_mem_rdata = is_lsu ? i_lsu_res.mem_rdata : 64'b0;
     assign o_rvfi_mem_wdata = is_lsu ? i_lsu_res.mem_wdata : 64'b0;
+
+    // channel 1: the second retirement (its pc is the head's next pc, so it is never an interrupt's first)
+    assign o_rvfi1_order      = order_q + 64'd1;
+    assign o_rvfi1_insn       = he1.raw;
+    assign o_rvfi1_rs1_addr   = hc1.rvfi_rs1;
+    assign o_rvfi1_rs2_addr   = hc1.rvfi_rs2;
+    assign o_rvfi1_rd_addr    = (he1.rd_wen && !hc1.rd_fp) ? he1.rd : 5'b0;
+    assign o_rvfi1_rd_wdata   = (he1.rd_wen && !hc1.rd_fp && he1.rd != 5'b0) ? he1.value : 64'b0;
+    assign o_rvfi1_frd_wvalid = ret[1] && he1.rd_wen && hc1.rd_fp;
+    assign o_rvfi1_frd_addr   = (he1.rd_wen && hc1.rd_fp) ? he1.rd : 5'b0;
+    assign o_rvfi1_frd_wdata  = (he1.rd_wen && hc1.rd_fp) ? he1.value : 64'b0;
+    assign o_rvfi1_pc_rdata   = he1.pc;
+    assign o_rvfi1_pc_wdata   = he1.next_pc;
+    assign o_rvfi1_mem_addr   = s_lsu[1] ? hr1.mem_addr  : 64'b0;
+    assign o_rvfi1_mem_rmask  = s_lsu[1] ? hr1.mem_rmask : 8'b0;
+    assign o_rvfi1_mem_wmask  = s_lsu[1] ? hr1.mem_wmask : 8'b0;
+    assign o_rvfi1_mem_rdata  = s_lsu[1] ? hr1.mem_rdata : 64'b0;
+    assign o_rvfi1_mem_wdata  = s_lsu[1] ? hr1.mem_wdata : 64'b0;
+
+    // channel 2 (W3e): the third retirement, likewise
+    assign o_rvfi2_order      = order_q + 64'd2;
+    assign o_rvfi2_insn       = he2.raw;
+    assign o_rvfi2_rs1_addr   = hc2.rvfi_rs1;
+    assign o_rvfi2_rs2_addr   = hc2.rvfi_rs2;
+    assign o_rvfi2_rd_addr    = (he2.rd_wen && !hc2.rd_fp) ? he2.rd : 5'b0;
+    assign o_rvfi2_rd_wdata   = (he2.rd_wen && !hc2.rd_fp && he2.rd != 5'b0) ? he2.value : 64'b0;
+    assign o_rvfi2_frd_wvalid = ret[2] && he2.rd_wen && hc2.rd_fp;
+    assign o_rvfi2_frd_addr   = (he2.rd_wen && hc2.rd_fp) ? he2.rd : 5'b0;
+    assign o_rvfi2_frd_wdata  = (he2.rd_wen && hc2.rd_fp) ? he2.value : 64'b0;
+    assign o_rvfi2_pc_rdata   = he2.pc;
+    assign o_rvfi2_pc_wdata   = he2.next_pc;
+    assign o_rvfi2_mem_addr   = s_lsu[2] ? hr2.mem_addr  : 64'b0;
+    assign o_rvfi2_mem_rmask  = s_lsu[2] ? hr2.mem_rmask : 8'b0;
+    assign o_rvfi2_mem_wmask  = s_lsu[2] ? hr2.mem_wmask : 8'b0;
+    assign o_rvfi2_mem_rdata  = s_lsu[2] ? hr2.mem_rdata : 64'b0;
+    assign o_rvfi2_mem_wdata  = s_lsu[2] ? hr2.mem_wdata : 64'b0;
+
+`ifndef SYNTHESIS
+    // a group is consecutive instructions of the program
+    for (genvar k = 1; k < NS; k++) begin : g_adj
+        always @(posedge clk) if (!rst && ret[k] && s_pc[k] != s_npc[k-1])
+            $error("qv_commit: a group member %0d that does not follow the one before it", k);
+    end
+`endif
 endmodule

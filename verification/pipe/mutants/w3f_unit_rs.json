@@ -1,0 +1,45 @@
+{
+ "dut": "design/pipe/qv_rs.sv",
+ "tb": "design/pipe/qv_rs_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_rs.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_rs_tb.PUSH2=1",
+  "-Pqv_rs_tb.PUSH3=1",
+  "-Pqv_rs_tb.ALU_PORTS=2",
+  "-Pqv_rs_tb.SEED=11"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "the third push lands on the second",
+   "old": "            k3  = j + (i_push ? 1 : 0) + (i_push2 ? 1 : 0);",
+   "new": "            k3  = j + (i_push ? 1 : 0);"
+  },
+  {
+   "name": "the third push misses this cycle's buses",
+   "old": "            z.a = qv_opnd_wake(z.a, bus);",
+   "new": "            z.a = z.a;"
+  },
+  {
+   "name": "room for three with two free",
+   "old": "    assign o_room3 = (DEPTH > 2) && !v_q[(DEPTH > 2) ? DEPTH - 3 : 0];",
+   "new": "    assign o_room3 = (DEPTH > 2) && !v_q[(DEPTH > 2) ? DEPTH - 2 : 0];"
+  },
+  {
+   "name": "the third push is lost",
+   "old": "        if (i_push3) begin\n            k3  =",
+   "new": "        if (1'b0) begin\n            k3  ="
+  }
+ ]
+}

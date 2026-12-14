@@ -1,0 +1,41 @@
+{
+ "dut": "design/pipe/qv_issue.sv",
+ "tb": "design/pipe/qv_dispatch2_tb.sv",
+ "files": [
+  "design/alu.sv",
+  "design/register_file.sv",
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_exu_alu.sv",
+  "design/pipe/qv_rob.sv",
+  "design/pipe/qv_rs.sv",
+  "design/pipe/qv_issue.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_dispatch2_tb.ALU_PORTS=2",
+  "-Pqv_dispatch2_tb.COMMIT_W=3",
+  "-Pqv_dispatch2_tb.CSR_LATE=1",
+  "-Pqv_dispatch2_tb.SEED=11"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "the third retirement's claim is never cleared",
+   "old": "            if (i_commit3_valid && i_commit3_rd_wen && i_commit3_rd != 5'd0 && !i_commit3_rd_fp",
+   "new": "            if (1'b0 && i_commit3_valid && i_commit3_rd_wen && i_commit3_rd != 5'd0 && !i_commit3_rd_fp"
+  },
+  {
+   "name": "the third clear ignores the tag",
+   "old": "                    && prod_busy_q[i_commit3_rd] && prod_tag_q[i_commit3_rd] == i_commit3_tag)",
+   "new": "                    && prod_busy_q[i_commit3_rd])"
+  }
+ ]
+}

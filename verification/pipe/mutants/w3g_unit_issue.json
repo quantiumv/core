@@ -1,0 +1,84 @@
+{
+ "dut": "design/pipe/qv_issue.sv",
+ "tb": "design/pipe/qv_dispatch2_tb.sv",
+ "files": [
+  "design/alu.sv",
+  "design/register_file.sv",
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_exu_alu.sv",
+  "design/pipe/qv_rob.sv",
+  "design/pipe/qv_rs.sv",
+  "design/pipe/qv_issue.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_dispatch2_tb.ALU_PORTS=3",
+  "-Pqv_dispatch2_tb.RS_DEPTH=8",
+  "-Pqv_dispatch2_tb.DISPATCH_W=3",
+  "-Pqv_dispatch2_tb.COMMIT_W=3",
+  "-Pqv_dispatch2_tb.SEED=36"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "slot 0 on port 2 also drives port 0",
+   "old": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1 && !s0_p2;",
+   "new": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1;",
+   "equivalent": true,
+   "note": "slot 0 reaches port 2 only when the station holds port 0 and port 1, and the station's port-0 request then overwrites slot 0's on port 0 (as o4d_unit_issue [3] for port 1)"
+  },
+  {
+   "name": "slot 0 takes port 2 the station has",
+   "old": "    wire p2_ok0 = (ALU_PORTS > 2) && plain0 && !rs_sel_p2;",
+   "new": "    wire p2_ok0 = (ALU_PORTS > 2) && plain0;"
+  },
+  {
+   "name": "slot 0 sends a multiply or a branch to port 2",
+   "old": "    wire p2_ok0 = (ALU_PORTS > 2) && plain0 && !rs_sel_p2;",
+   "new": "    wire p2_ok0 = (ALU_PORTS > 2) && !to_lsu && !to_div && !to_fpu && !rs_sel_p2;"
+  },
+  {
+   "name": "slot 1 takes port 2 slot 0 has",
+   "old": "    wire p2_ok1  = (ALU_PORTS > 2) && plain1 && !rs_sel_p2 && !s0_p2;",
+   "new": "    wire p2_ok1  = (ALU_PORTS > 2) && plain1 && !rs_sel_p2;"
+  },
+  {
+   "name": "slot 2 takes port 2 slot 1 has",
+   "old": "    wire p2_ok2  = (ALU_PORTS > 2) && plain2 && !rs_sel_p2 && !s0_p2 && !s1_p2;",
+   "new": "    wire p2_ok2  = (ALU_PORTS > 2) && plain2 && !rs_sel_p2 && !s0_p2;"
+  },
+  {
+   "name": "slot 2 takes port 2 slot 0 has",
+   "old": "    wire p2_ok2  = (ALU_PORTS > 2) && plain2 && !rs_sel_p2 && !s0_p2 && !s1_p2;",
+   "new": "    wire p2_ok2  = (ALU_PORTS > 2) && plain2 && !rs_sel_p2 && !s1_p2;"
+  },
+  {
+   "name": "slot 1 on port 2 drives port 1",
+   "old": "            o_alu2_req = req1; o_alu2_req.valid = 1'b1;",
+   "new": "            o_alu1_req = req1; o_alu1_req.valid = 1'b1;"
+  },
+  {
+   "name": "slot 2 on port 2 drives port 1",
+   "old": "            o_alu2_req = req2; o_alu2_req.valid = 1'b1;",
+   "new": "            o_alu1_req = req2; o_alu1_req.valid = 1'b1;"
+  },
+  {
+   "name": "the station's port-2 pick is not sent",
+   "old": "        if (rs_sel_p2)  o_alu2_req = rs_alu2_req;\n",
+   "new": ""
+  },
+  {
+   "name": "issue ignores port 2's bus",
+   "old": "    assign bus = qv_mkbus(i_wb, i_wbp, i_wbq, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);",
+   "new": "    assign bus = qv_mkbus(i_wb, i_wbp, '0, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);"
+  }
+ ]
+}

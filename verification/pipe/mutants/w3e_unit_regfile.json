@@ -1,0 +1,41 @@
+{
+ "dut": "design/register_file.sv",
+ "tb": "design/pipe/qv_dispatch2_tb.sv",
+ "files": [
+  "design/alu.sv",
+  "design/register_file.sv",
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_exu_alu.sv",
+  "design/pipe/qv_rob.sv",
+  "design/pipe/qv_rs.sv",
+  "design/pipe/qv_issue.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_dispatch2_tb.ALU_PORTS=2",
+  "-Pqv_dispatch2_tb.COMMIT_W=3",
+  "-Pqv_dispatch2_tb.CSR_LATE=1",
+  "-Pqv_dispatch2_tb.SEED=11"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "the third write port is lost",
+   "old": "            gp_registers[i_load3_gpr_sel] <= i_load3_gpr_data;",
+   "new": "            gp_registers[i_load3_gpr_sel] <= gp_registers[i_load3_gpr_sel];"
+  },
+  {
+   "name": "the third port writes the second's data",
+   "old": "            gp_registers[i_load3_gpr_sel] <= i_load3_gpr_data;",
+   "new": "            gp_registers[i_load3_gpr_sel] <= i_load2_gpr_data;"
+  }
+ ]
+}

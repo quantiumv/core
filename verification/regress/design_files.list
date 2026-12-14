@@ -18,10 +18,12 @@ design/clint.sv
 design/pipe/qv_pkg.sv
 design/pipe/qv_fetch.sv
 design/pipe/qv_align.sv
+design/pipe/qv_align2.sv
 design/pipe/qv_fifo.sv
 design/pipe/qv_btb.sv
 design/pipe/qv_ras.sv
 design/pipe/qv_bht.sv
+design/pipe/qv_gshare.sv
 design/pipe/qv_pmp.sv
 design/pipe/qv_pte.sv
 design/pipe/qv_tlb.sv
@@ -29,6 +31,8 @@ design/pipe/qv_ptw.sv
 design/pipe/qv_xlate.sv
 design/pipe/qv_csr_exists.sv
 design/pipe/qv_decode.sv
+design/pipe/qv_decode2.sv
+design/pipe/qv_rs.sv
 design/pipe/qv_issue.sv
 design/pipe/qv_rob.sv
 design/pipe/qv_exu_alu.sv
@@ -41,7 +45,10 @@ design/pipe/qv_fpu_divsqrt.sv
 design/pipe/qv_exu_fpu.sv
 design/pipe/qv_fprf.sv
 design/pipe/qv_lsu.sv
+design/pipe/qv_lsq.sv
+design/pipe/qv_lsq2.sv
 design/pipe/qv_sb.sv
+design/pipe/qv_dc.sv
 design/pipe/qv_commit.sv
 design/pipe/qv_dbg.sv
 design/pipe/core.sv

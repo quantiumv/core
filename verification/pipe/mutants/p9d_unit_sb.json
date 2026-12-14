@@ -11,24 +11,25 @@
   "-I",
   "defaults",
   "-I",
-  "../testbench"
+  "../testbench",
+  "-Pqv_sb_tb.YIELD_READY=1"
  ],
  "cwd": "design",
  "timeout": 600,
  "mutants": [
   {
    "name": "drain out of order",
-   "old": "assign o_addr      = {addr_q[rd_q], 3'b000};",
+   "old": "assign o_addr      = {addr_q[cur], 3'b000};",
    "new": "assign o_addr      = {addr_q[wr_q], 3'b000};"
   },
   {
    "name": "byte select lost",
-   "old": "assign o_sel       = sel_q[rd_q];",
+   "old": "assign o_sel       = sel_q[cur];",
    "new": "assign o_sel       = 8'hFF;"
   },
   {
    "name": "data of the wrong entry",
-   "old": "assign o_dat       = dat_q[rd_q];",
+   "old": "assign o_dat       = dat_q[cur];",
    "new": "assign o_dat       = dat_q[wr_q];"
   },
   {
@@ -58,13 +59,13 @@
   },
   {
    "name": "ignores a load near the head",
-   "old": "(urgent || (!i_lsu_busy && !i_load_near))",
-   "new": "(urgent || !i_lsu_busy)",
+   "old": "(urgent || (!(YIELD_READY && i_lsu_busy) && !i_load_near))",
+   "new": "(urgent || !(YIELD_READY && i_lsu_busy))",
    "count": 2
   },
   {
    "name": "ignores a ready LSU access",
-   "old": "(urgent || (!i_lsu_busy && !i_load_near))",
+   "old": "(urgent || (!(YIELD_READY && i_lsu_busy) && !i_load_near))",
    "new": "(urgent || !i_load_near)",
    "count": 2
   },
@@ -75,7 +76,7 @@
   },
   {
    "name": "cyc held into the response cycle",
-   "old": "assign o_cyc       = beat_q && !(i_ack || i_err);",
+   "old": "assign o_cyc       = beat_q && (!(i_ack || i_err) || nxt);",
    "new": "assign o_cyc       = beat_q;"
   },
   {

@@ -6,7 +6,7 @@
   {
    "name": "divider never killed",
    "file": "qv_exu_div.sv",
-   "old": ".i_kill(i_flush),",
+   "old": ".i_kill(i_flush || kill),",
    "new": ".i_kill(1'b0),"
   },
   {
@@ -18,14 +18,14 @@
   {
    "name": "DIV also runs on the ALU (not excluded)",
    "file": "qv_issue.sv",
-   "old": "o_alu_req.valid = o_issue && !to_bru && !to_lsu && !to_div && !to_fpu;",
-   "new": "o_alu_req.valid = o_issue && !to_bru && !to_lsu && !to_fpu;"
+   "old": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_div && !to_fpu && !s0_p1 && !s0_p2;",
+   "new": "o_alu_req.valid = o_issue && direct && !to_bru && !to_lsu && !to_fpu && !s0_p1 && !s0_p2;"
   },
   {
    "name": "issue ignores div_free",
    "file": "qv_issue.sv",
-   "old": "&& (!to_div || i_div_free)",
-   "new": ""
+   "old": ": to_div ? (i_div_free && !rs_has_div)",
+   "new": ": to_div ? (!rs_has_div)"
   },
   {
    "name": "DIV op bits swapped",
@@ -60,8 +60,8 @@
   {
    "name": "ROB takes port 3 during a flush",
    "file": "qv_rob.sv",
-   "old": "if (i_wb3.valid && !i_flush) begin",
-   "new": "if (i_wb3.valid) begin",
+   "old": "if (wb_v[i] && !i_flush) begin",
+   "new": "if (wb_v[i] && (!i_flush || i == QV_BI_DIV)) begin",
    "equivalent": true,
    "why": "allocation clears complete_q and every flush empties the ROB, so a completion arriving in a flush cycle is never observed; qv_exu_div masks it too"
   },

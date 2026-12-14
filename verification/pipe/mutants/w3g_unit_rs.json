@@ -1,0 +1,78 @@
+{
+ "dut": "design/pipe/qv_rs.sv",
+ "tb": "design/pipe/qv_rs_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_rs.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_rs_tb.DEPTH=8",
+  "-Pqv_rs_tb.BYPASS_EN=0",
+  "-Pqv_rs_tb.LSU_BYPASS=0",
+  "-Pqv_rs_tb.PUSH2=1",
+  "-Pqv_rs_tb.PUSH3=1",
+  "-Pqv_rs_tb.ALU_PORTS=3",
+  "-Pqv_rs_tb.SEED=32"
+ ],
+ "cwd": "design",
+ "timeout": 900,
+ "mutants": [
+  {
+   "name": "port 2 takes port 1's entry",
+   "old": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;",
+   "new": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)) begin\n                    p2_f = 1'b1; p2_i = i;"
+  },
+  {
+   "name": "port 2 takes a multiply",
+   "old": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;",
+   "new": "                if (ready[i] && kind[i] == QV_RS_ALU && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;"
+  },
+  {
+   "name": "port 2 takes port 0's entry",
+   "old": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;",
+   "new": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i])\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;"
+  },
+  {
+   "name": "port 2 takes an entry that is not ready",
+   "old": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;",
+   "new": "                if (v_q[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;"
+  },
+  {
+   "name": "port 2 takes a branch",
+   "old": "                if (ready[i] && kind[i] == QV_RS_ALU && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;",
+   "new": "                if (ready[i] && (kind[i] == QV_RS_ALU || kind[i] == QV_RS_BRU) && !qv_is_mul(eop[i]) && !(ab_f && i == ab_i)\n                        && !(p1_f && i == p1_i)) begin\n                    p2_f = 1'b1; p2_i = i;"
+  },
+  {
+   "name": "port 2's entry stays",
+   "old": "                     || (o_sel_p1 && i == p1_i) || (o_sel_p2 && i == p2_i);",
+   "new": "                     || (o_sel_p1 && i == p1_i);"
+  },
+  {
+   "name": "port 2 is taken in a flush cycle",
+   "old": "        o_sel_p2  = !i_flush && p2_f;",
+   "new": "        o_sel_p2  = p2_f;"
+  },
+  {
+   "name": "port 2's request carries port 1's entry",
+   "old": "            if (i == p2_i) begin",
+   "new": "            if (i == p1_i) begin"
+  },
+  {
+   "name": "the station ignores port 2's bus",
+   "old": "    assign bus = qv_mkbus(i_wb, i_wbp, i_wbq, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);",
+   "new": "    assign bus = qv_mkbus(i_wb, i_wbp, '0, i_wbl, i_wbl1, i_wbd, i_wbf, i_wbc);"
+  },
+  {
+   "name": "port 2 picks the youngest",
+   "old": "        if (ALU_PORTS > 2)\n            for (int i = DEPTH - 1; i >= 0; i--)",
+   "new": "        if (ALU_PORTS > 2)\n            for (int i = 0; i < DEPTH; i++)"
+  }
+ ]
+}

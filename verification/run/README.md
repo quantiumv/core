@@ -40,7 +40,7 @@ The core starts at pc 0 in M-mode, with no trap handler installed.
 | CLINT | `0x0401_0000` |
 | PLIC | `0x0440_0000` |
 
-Both cores: RV64IMAC, Zicsr and Zifencei, M/S/U modes, Sv39, PMP and debug.
+Both cores: RV64GC (RV64IMAFDC, Zicsr, Zifencei) and Zicntr, M/S/U modes, Sv39, PMP and debug.
 
 ## Limits
 
@@ -52,10 +52,9 @@ There is no libc: no `printf`, no `malloc`, no file I/O. Use
 - `qv_putdec`
 
 The build links libgcc, so 64-bit integer arithmetic works everywhere.
-Floating point also builds (in software, through libgcc), but it is slow.
+By default floating point runs in software (through libgcc), which is slow.
 `FLOAT=hard` (`--float hard`) builds for `rv64imafdc` with the `lp64d` ABI instead, starts from
-`crt0_fp.s` (which turns `mstatus.FS` on before `main`) and builds the core with `QV_FPU_EN=1`.
-This needs a core with F and D, which is work in progress (`verification/fpu/README.md`).
+`crt0_fp.s` (which turns `mstatus.FS` on before `main`) and uses the FPU.
 
 ## How it works
 

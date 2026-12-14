@@ -169,8 +169,8 @@
   },
   {
    "name": "an interrupt advances the order counter and the previous pc",
-   "old": "        end else if (commit) begin\n            order_q         <= order_q + 64'd1;",
-   "new": "        end else if (commit || irq) begin\n            order_q         <= order_q + 64'd1;"
+   "old": "        end else if (commit) begin\n            order_q         <= order_q + 64'(n_ret);",
+   "new": "        end else if (commit || irq) begin\n            order_q         <= order_q + (irq ? 64'd1 : 64'(n_ret));"
   },
   {
    "name": "no trap channel pulse for an interrupt",
