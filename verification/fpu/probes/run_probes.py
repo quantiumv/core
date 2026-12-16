@@ -6,6 +6,7 @@ Each probe starts with a write of its id to x31 and records its observations in 
 
 Run inside WSL from the repo root:  python3 verification/fpu/probes/run_probes.py [--raw]
 """
+import os
 import re
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-SAIL = Path.home() / "sail-install" / "bin" / "sail_riscv_sim"
+SAIL = Path(os.environ.get("QV_RISCV", Path.home() / "riscv")) / "sail-install" / "bin" / "sail_riscv_sim"
 OVERRIDES = [REPO / "verification" / "lockstep" / "sail_config_override.json", HERE.parent / "sail_fd_override.json"]
 
 

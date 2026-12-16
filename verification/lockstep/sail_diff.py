@@ -21,7 +21,7 @@ a comment explaining the choice) -- this script only ever reports a
 divergence; it never silently reclassifies one as ignorable on its own.
 
 Requires (WSL): riscv64-unknown-elf-{as,ld,objcopy,nm}, iverilog/vvp,
-and ~/sail-install/bin/sail_riscv_sim (see the module docstring of
+and ~/riscv/sail-install/bin/sail_riscv_sim (see the module docstring of
 gen/qvgen.py for the toolchain versions this repo already assumes).
 
 Usage:
@@ -29,6 +29,7 @@ Usage:
     sail_diff.py --seeds 1,2,3 --len 300 --priv msu -v
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -41,7 +42,7 @@ DESIGN_DIR = REPO_ROOT / "design"
 TESTBENCH_DIR = REPO_ROOT / "testbench"
 SAIL_CONFIG = LOCKSTEP_DIR / "sail_config_override.json"
 SAIL_FD_CONFIG = REPO_ROOT / "verification" / "fpu" / "sail_fd_override.json"
-SAIL_BIN = Path.home() / "sail-install" / "bin" / "sail_riscv_sim"
+SAIL_BIN = Path(os.environ.get("QV_RISCV", Path.home() / "riscv")) / "sail-install" / "bin" / "sail_riscv_sim"
 
 # ---------------------------------------------------------------------
 # Sail cause-name -> RISC-V standard numeric cause code. Sail's

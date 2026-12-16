@@ -18,11 +18,12 @@
 #
 # Usage (from WSL): verification/taxi/run_taxi_tests.sh
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TAXI_AXI_RTL="$REPO_ROOT/third_party/taxi/src/axi/rtl"
 TB_DIR="$REPO_ROOT/verification/taxi/tb"
-OUT_DIR="/tmp/taxi_verilator_out"
+OUT_DIR="$QV_RUNS/taxi"
 
 if [ ! -d "$TAXI_AXI_RTL" ]; then
     echo "taxi submodule not initialized -- run:" >&2

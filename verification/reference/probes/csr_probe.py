@@ -10,6 +10,7 @@ settings, and a write/readback of a few CSRs. This is the oracle for erratum E10
 Run inside WSL from the repo root:  python3 verification/reference/probes/csr_probe.py [--raw CONFIG]
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-SAIL = Path.home() / "sail-install" / "bin" / "sail_riscv_sim"
+SAIL = Path(os.environ.get("QV_RISCV", Path.home() / "riscv")) / "sail-install" / "bin" / "sail_riscv_sim"
 ACT = REPO / "verification" / "riscv-arch-test"
 LOCKSTEP_OVR = [REPO / "verification" / "lockstep" / "sail_config_override.json", REPO / "verification" / "fpu" / "sail_fd_override.json"]
 ZICNTR_ON = {"extensions": {"Zicntr": {"supported": True}}}

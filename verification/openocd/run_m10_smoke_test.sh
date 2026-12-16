@@ -14,14 +14,15 @@
 # (the frozen multi-cycle reference, -DQV_REF_AS_CORE). Each core builds in
 # its own directory and listens on its own port, so they can run side by side.
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 OOD_DIR="$REPO_ROOT/verification/openocd"
 FW_DIR="$REPO_ROOT/firmware"
 CORE="${CORE:-pipe}"
 case "$CORE" in
-    ref)  DESIGN_LIST="$REPO_ROOT/verification/regress/ref_design_files.list";   CORE_DEFINE="-DQV_REF_AS_CORE";   PORT=9825; OUT_DIR="/tmp/m10_smoke_out_ref" ;;
-    pipe) DESIGN_LIST="$REPO_ROOT/verification/regress/design_files.list";       CORE_DEFINE="";                  PORT=9826; OUT_DIR="/tmp/m10_smoke_out_pipe" ;;
+    ref)  DESIGN_LIST="$REPO_ROOT/verification/regress/ref_design_files.list";   CORE_DEFINE="-DQV_REF_AS_CORE";   PORT=9825; OUT_DIR="$QV_RUNS/openocd_ref" ;;
+    pipe) DESIGN_LIST="$REPO_ROOT/verification/regress/design_files.list";       CORE_DEFINE="";                  PORT=9826; OUT_DIR="$QV_RUNS/openocd_pipe" ;;
     *) echo "Unknown CORE: $CORE (expected pipe or ref; the FSM core is ref)" >&2; exit 1 ;;
 esac
 

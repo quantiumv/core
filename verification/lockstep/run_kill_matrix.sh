@@ -18,12 +18,13 @@
 # the random ones and a few ACT ELFs, enough for every mutant but not the whole 200-ELF ACT set.
 # Exit status 0 only if every selected mutant was caught.
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/../.." || exit 1
 
 COUNT=10
 JOBS=3
-OUT=/tmp/qv_kill_matrix
+OUT=$QV_RUNS/kill_matrix
 SIM=iverilog
 MODEB=()
 ONLY="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18"

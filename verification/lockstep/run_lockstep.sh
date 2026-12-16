@@ -47,6 +47,7 @@
 # M-mode body, --priv m; --pmp, --irq, --no-sv39-fetch). --pipe-dir points
 # the build at a modified copy of design/pipe/ (pipe mutants).
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -88,7 +89,7 @@ DBG_LATE=0
 CORPUS=all
 ONLY=""
 JOBS="$(nproc 2>/dev/null || echo 4)"
-OUTDIR="$REPO_ROOT/verification/lockstep/.results"
+OUTDIR="$QV_RUNS/lockstep"
 FORCE=0
 RANDOM_COUNT=10
 RUN_SEED=1
@@ -146,7 +147,7 @@ Usage: run_lockstep.sh --mode selfproof|mutant|corrupt [options]
                         list's own header)
   --only REGEX          only run corpus entries whose path matches REGEX
   -j N                  parallel jobs (default: nproc)
-  --outdir DIR           results directory (default verification/lockstep/.results)
+  --outdir DIR           results directory (default $QV_RUNS/lockstep)
   --force               ignore cached per-entry results, rerun everything
   --random-count N       how many qvgen.py programs to generate for --corpus random (default 10)
   --seed N               base seed for delay/qvgen seeding (default 1)

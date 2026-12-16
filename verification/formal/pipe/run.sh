@@ -71,10 +71,7 @@ set -u
 cd "$(dirname "$0")" || exit 1
 HERE=$(pwd)
 REPO=$(cd ../../.. && pwd)
-export PYTHONPATH="$HOME/yosys-py-patch${PYTHONPATH:+:$PYTHONPATH}"   # smtio.py fix for bitwuzla (the lsq opw tasks)
-# the .sby files load yosys-slang as "slang": from a local build if there is one, else from yosys's own plugins
-SLANG_BUILD="$HOME/yosys-slang-src/build"
-[ -f "$SLANG_BUILD/slang.so" ] && export YOSYS_PLUGIN_PATH="$SLANG_BUILD${YOSYS_PLUGIN_PATH:+:$YOSYS_PLUGIN_PATH}"
+. "$REPO/verification/env.sh"; formal_env   # smtio.py fix (the lsq opw tasks), the slang plugin
 fail=0
 
 MUTANTS=0; UNIT=""; JOBS=1; LIST=0

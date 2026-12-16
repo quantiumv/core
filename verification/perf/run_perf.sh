@@ -14,12 +14,13 @@
 # in S under a 4 KiB Sv39 identity map; their numbers are perf_stack's window
 # (perf_tb.sv SMODE), written to baseline_<core>_s.csv. Pipelined core only.
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
-OUTDIR="$SCRIPT_DIR/.results"
+OUTDIR="$QV_RUNS/perf"
 CORE=pipe
 WALL_TIMEOUT=120
 MAX_CYCLES=2000000
@@ -37,7 +38,7 @@ Usage: run_perf.sh [options]
 
   --core pipe|ref     which core (default pipe)
   --mode m|s          the kernels in M (default), or in S under Sv39 (baseline_<core>_s.csv; pipe only)
-  --outdir DIR        results directory (default verification/perf/.results)
+  --outdir DIR        results directory (default $QV_RUNS/perf)
   --force             rebuild kernels/testbenches even if cached
   --oracle store      the cache configuration only, with the ideal-store D$ (oracle_dcache.sv): an upper bound for a store buffer;
                       writes oracle_store_<core>.csv, never the baselines

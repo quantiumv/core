@@ -6,7 +6,8 @@
 # (+VEC=/dev/stdin), so no vector file is written. Resumable: a job whose log already ends in "0 failed" is skipped.
 # Run from the repo root under WSL; needs TestFloat (see README.md) and Verilator.
 set -u
-JOBS=4; OUT=/tmp/qv_testfloat_full; ONLY="."
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
+JOBS=4; OUT=$QV_RUNS/testfloat; ONLY="."
 while [ $# -gt 0 ]; do
     case "$1" in
         -j) JOBS=$2; shift 2 ;;

@@ -7,7 +7,8 @@
 # status line per check. Resumable: a check whose log already says PASS
 # is skipped unless --rerun, so an interrupted sweep just continues.
 set -u
-RVFORMAL=${RVFORMAL:-$HOME/riscv-formal}
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
+RVFORMAL=${RVFORMAL:-$QV_RUNS/riscv-formal}   # the work folder sync_core.sh makes
 JOBS=4; ONLY="."; TIMEOUT=7000; RERUN=0
 case "${1:-}" in
     ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f|pipe-w3h) ;;
@@ -29,7 +30,7 @@ done
 CHECKS="$RVFORMAL/cores/$NAME/checks"
 [ -d "$CHECKS" ] || { echo "no $CHECKS -- run sync_core.sh first" >&2; exit 1; }
 cd "$CHECKS" || exit 1
-export PYTHONPATH="$HOME/yosys-py-patch${PYTHONPATH:+:$PYTHONPATH}"   # smtio.py fix for bitwuzla
+formal_env
 export PATH="$HOME/.local/bin:$PATH"     # sby, solvers; not on a systemd unit's PATH
 command -v sby > /dev/null || { echo "sby not found" >&2; exit 1; }
 

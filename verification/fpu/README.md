@@ -76,8 +76,8 @@ Sail's trace prints implicit state changes as lines of their own: `f<N> <- …` 
 
 ## TestFloat
 
-TestFloat 3e (`github.com/ucb-bar/berkeley-testfloat-3`, commit `a9c849f`) is built in WSL at `~/fp-tools/testfloat`,
-against a SoftFloat 3e built with `SPECIALIZE_TYPE=RISCV` at `~/fp-tools/softfloat`. That SoftFloat is a copy of
+TestFloat 3e (`github.com/ucb-bar/berkeley-testfloat-3`, commit `a9c849f`) is built in WSL at `~/chip_design/fp-tools/testfloat`,
+against a SoftFloat 3e built with `SPECIALIZE_TYPE=RISCV` at `~/chip_design/fp-tools/softfloat`. That SoftFloat is a copy of
 Whisper's `third_party/softfloat`; `build/Linux-x86_64-GCC` was rebuilt for the host. The RISC-V specialization
 gives the RISC-V answers: canonical NaN `7FC00000` / `7FF8000000000000`, a NaN converted to int is `7FFFFFFF`, and a
 negative value to an unsigned int is 0 with NV. The flags column uses SoftFloat's order (NX 1, UF 2, OF 4, DZ 8,
@@ -129,8 +129,8 @@ exactly. As a negative control, a copy with three corrupted vectors (a result bi
 exactly those three.
 
 ```
-python3 verification/fpu/gen_vectors.py --level 1 --sample 2000 --unboxed -o /tmp/smoke.vec
-python3 verification/fpu/check_vectors_sail.py /tmp/smoke.vec
+python3 verification/fpu/gen_vectors.py --level 1 --sample 2000 --unboxed -o ~/runs/quantiumv/smoke.vec
+python3 verification/fpu/check_vectors_sail.py ~/runs/quantiumv/smoke.vec
 ```
 
 `vectors/smoke.vec` is what the regression row `pipe_fpu_vec_tb` runs, so the regression needs no TestFloat. It holds
@@ -158,7 +158,7 @@ not a reference: TestFloat and Sail are. It was checked against the vectors befo
 - the conversions.
 
 ```
-python3 verification/fpu/fpu_model.py /tmp/smoke.vec
+python3 verification/fpu/fpu_model.py ~/runs/quantiumv/smoke.vec
 ```
 
 ## Results

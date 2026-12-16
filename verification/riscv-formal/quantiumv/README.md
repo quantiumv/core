@@ -462,7 +462,7 @@ fully-written, ready generator for exactly these, just never wired up
 (commented out alongside the LR/SC FIXME). Patch mechanism matches this
 project's own "config lives in the repo, framework lives external"
 convention already used for `yosys-slang`: `riscv-formal-amo.patch`,
-applied via `patch -p1 -d ~/riscv-formal < .../riscv-formal-amo.patch`
+applied via `patch -p1 -d ~/riscv/riscv-formal < .../riscv-formal-amo.patch`
 (see "Environment setup" below).
 
 Two `core.sv` changes were needed to make the RVFI tap AMO-aware, following
@@ -525,7 +525,7 @@ value, and the script unconditionally writes `isa_<name>.txt` for every
 key at the end of its run — this silently clobbers a hand-built manifest
 of the same name (`isa_rv64ia.txt` went from 67 lines to 9 the first time
 this was hit). The repo's copy is the source of truth; re-copy it into
-`~/riscv-formal/insns/` after every `generate.py` run.
+`~/riscv/riscv-formal/insns/` after every `generate.py` run.
 
 **Result: all 18 AMO checks PASS** (verified via `isa=rv64ia`, a hand-built
 manifest — see `isa_rv64ia.txt`).
@@ -702,7 +702,7 @@ the check proves, not just scope it) or a from-scratch custom checker.
 (`docs/source/rvfi.rst`): it "must be set for the first instruction that is
 part of a trap handler, i.e. an instruction that has a `rvfi_pc_rdata` that
 does not match the `rvfi_pc_wdata` of the previous instruction." Confirmed
-via direct grep of every check-family template in `~/riscv-formal/checks/`
+via direct grep of every check-family template in `~/riscv/riscv-formal/checks/`
 that exactly two families consume it — `pc_fwd`/`pc_bwd` — both already
 enabled in this project's `checks.cfg`; every other family (insn, reg,
 unique, causal, cover, csrc_any, ill) has zero dependency on it.
@@ -774,18 +774,18 @@ finding" above) still worked. Build tools were available (git/cmake/g++/
 python3, GitHub network access) — rebuilt all three from source, entirely
 in user-space (no root/sudo in this environment):
 
-- **`sby`**: `git clone https://github.com/YosysHQ/sby ~/sby-src && cd
-  ~/sby-src && make install PREFIX=/home/potato/.local` against the
+- **`sby`**: `git clone https://github.com/YosysHQ/sby ~/chip_design/sby-src && cd
+  ~/chip_design/sby-src && make install PREFIX=/home/potato/.local` against the
   existing Yosys install. Lowest-risk of the three, worked on the first
   try. Now `SBY v0.68` at `~/.local/bin/sby`.
 - **`yosys-slang`**: `git clone --recursive
-  https://github.com/povik/yosys-slang ~/yosys-slang-src`, `cmake -B build
+  https://github.com/povik/yosys-slang ~/chip_design/yosys-slang-src`, `cmake -B build
   .` (auto-detected the Yosys install via `yosys-config`), `make -C build
-  -j"$(nproc)"`. Produced `~/yosys-slang-src/build/slang.so`. This
+  -j"$(nproc)"`. Produced `~/chip_design/yosys-slang-src/build/slang.so`. This
   environment's `checks.cfg` `[script-defines]` plugin path was updated to
   point here (was a dangling nix-store path).
 - **`bitwuzla`**: `git clone https://github.com/bitwuzla/bitwuzla
-  ~/bitwuzla-src`. Needed GMP/MPFR dev headers, not present system-wide and
+  ~/chip_design/bitwuzla-src`. Needed GMP/MPFR dev headers, not present system-wide and
   not installable via `apt install` (no root) — worked around via
   `apt-get download libgmp-dev libmpfr-dev` (download-only, needs no root)
   + `dpkg-deb -x` extraction, then hand-patched the extracted `.pc` files'
@@ -816,8 +816,8 @@ confirmed via `boolector --help`), `bitwuzla` drops both flags entirely.
 Smoke-tested end-to-end (`insn_add_ch0` PASS) before relying on it for
 anything else.
 
-None of these rebuilt artifacts (`~/sby-src`, `~/yosys-slang-src`,
-`~/bitwuzla-src`, the extracted GMP/MPFR `.deb` contents, the patched
+None of these rebuilt artifacts (`~/chip_design/sby-src`, `~/chip_design/yosys-slang-src`,
+`~/chip_design/bitwuzla-src`, the extracted GMP/MPFR `.deb` contents, the patched
 `smtio.py` copy) are part of this git repo — see "Environment setup" below
 for the full, updated build recipe for a future environment hitting the
 same nix-store garbage-collection issue.
@@ -882,7 +882,7 @@ path that can flip `dm_access_active` mid-instruction, excluded
 unconditionally for `reg_ch0`'s own window.
 
 **Four one-time hand-patches to riscv-formal's own shared checkout are
-now required** (`~/riscv-formal/checks/rvfi_testbench.sv` ×3 additions,
+now required** (`~/riscv/riscv-formal/checks/rvfi_testbench.sv` ×3 additions,
 `rvfi_csrc_any_check.sv`, `rvfi_macros.py`+regenerated `rvfi_macros.vh`)
 — none are part of this git repo; see "Environment setup" below for the
 exact diffs, and re-apply them on every fresh `riscv-formal` clone.
@@ -916,7 +916,7 @@ convention change).
 ## Environment setup (WSL)
 
 ```
-git clone --depth 1 https://github.com/YosysHQ/riscv-formal.git ~/riscv-formal
+git clone --depth 1 https://github.com/YosysHQ/riscv-formal.git ~/riscv/riscv-formal
 ```
 
 **Full regression + verilator lint** (the project's own gate for every
@@ -966,13 +966,13 @@ any of this):
 
 ```sh
 # sby (SymbiYosys) -- separate repo from Yosys, not a pip package
-git clone https://github.com/YosysHQ/sby ~/sby-src
-cd ~/sby-src && make install PREFIX=/home/potato/.local   # -> ~/.local/bin/sby
+git clone https://github.com/YosysHQ/sby ~/chip_design/sby-src
+cd ~/chip_design/sby-src && make install PREFIX=/home/potato/.local   # -> ~/.local/bin/sby
 
 # yosys-slang -- required SystemVerilog frontend plugin, see above
-git clone --recursive https://github.com/povik/yosys-slang ~/yosys-slang-src
-cd ~/yosys-slang-src && cmake -B build . && make -C build -j"$(nproc)"
-# -> ~/yosys-slang-src/build/slang.so ; point checks.cfg's [script-defines] at this
+git clone --recursive https://github.com/povik/yosys-slang ~/chip_design/yosys-slang-src
+cd ~/chip_design/yosys-slang-src && cmake -B build . && make -C build -j"$(nproc)"
+# -> ~/chip_design/yosys-slang-src/build/slang.so ; point checks.cfg's [script-defines] at this
 
 # bitwuzla -- required solver, see above. Needs GMP/MPFR dev headers; if
 # `apt install libgmp-dev libmpfr-dev` isn't available (no root), extract
@@ -989,12 +989,12 @@ for f in *.deb; do dpkg-deb -x "$f" extracted/; done
 # symlinks to the real system runtime .so files (the extracted relative
 # symlinks point at a versioned .so that dpkg-deb -x never extracted)
 pip3 install --user --break-system-packages meson ninja
-git clone https://github.com/bitwuzla/bitwuzla ~/bitwuzla-src
-cd ~/bitwuzla-src
+git clone https://github.com/bitwuzla/bitwuzla ~/chip_design/bitwuzla-src
+cd ~/chip_design/bitwuzla-src
 PKG_CONFIG_PATH=~/build-deps/extracted/usr/lib/x86_64-linux-gnu/pkgconfig \
   python3 ./configure.py
-ninja -C build -j"$(nproc)"   # -> ~/bitwuzla-src/build/src/main/bitwuzla
-ln -sf ~/bitwuzla-src/build/src/main/bitwuzla ~/.local/bin/bitwuzla
+ninja -C build -j"$(nproc)"   # -> ~/chip_design/bitwuzla-src/build/src/main/bitwuzla
+ln -sf ~/chip_design/bitwuzla-src/build/src/main/bitwuzla ~/.local/bin/bitwuzla
 ```
 
 **A modern from-source `bitwuzla` needs one more fix to actually run under
@@ -1006,14 +1006,14 @@ editable directly in this environment) — fix via a `PYTHONPATH`-shadowed
 patched copy, since `yosys-smtbmc` *appends* (not prepends) the real yosys
 share dir to `sys.path`:
 ```sh
-mkdir -p ~/yosys-py-patch
-cp "$(yosys-config --datdir)/python3/smtio.py" ~/yosys-py-patch/
-# edit ~/yosys-py-patch/smtio.py: split the shared
+mkdir -p ~/chip_design/yosys-py-patch
+cp "$(yosys-config --datdir)/python3/smtio.py" ~/chip_design/yosys-py-patch/
+# edit ~/chip_design/yosys-py-patch/smtio.py: split the shared
 #   `if self.solver in ["boolector", "bitwuzla"]:` branch into two
 # separate `if self.solver == "boolector":` / `if self.solver == "bitwuzla":`
 # blocks -- keep --smt2/-i for boolector (still required), drop both for
 # bitwuzla (self.popen_vargs = [self.solver] + self.solver_opts).
-export PYTHONPATH=~/yosys-py-patch   # set this before every sby invocation
+export PYTHONPATH=~/chip_design/yosys-py-patch   # set this before every sby invocation
 ```
 Old nix-store paths (dangling as of 2026-08-19, kept for reference only):
 `sby` at `/nix/store/5f4l0kgczm4kn3r2rm09arby2g44fmj4-yosys-sby-0.62/`,
@@ -1026,20 +1026,20 @@ finding" above): unlike the three above, NOT a pre-built nix-store
 artifact in this environment — built from source (plain upstream build,
 no patches needed):
 ```
-git clone --depth 1 https://github.com/boolector/boolector ~/boolector
-cd ~/boolector
+git clone --depth 1 https://github.com/boolector/boolector ~/chip_design/boolector
+cd ~/chip_design/boolector
 ./contrib/setup-cadical.sh      # SAT backend
 ./contrib/setup-btor2tools.sh
 ./configure.sh
 cd build && make -j"$(nproc)"
-ln -sf ~/boolector/build/bin/boolector ~/.local/bin/boolector
+ln -sf ~/chip_design/boolector/build/bin/boolector ~/.local/bin/boolector
 ```
 Takes a few minutes. `nix build nixpkgs#boolector` would likely also work
 if `nix` itself is on `PATH` in a future environment (it wasn't in this
 one — only pre-populated `/nix/store` artifacts existed, no working `nix`
 CLI) — worth trying first since it'd be faster than a source build.
 
-To (re-)generate checks and try running one, from `~/riscv-formal/cores/`:
+To (re-)generate checks and try running one, from `~/riscv/riscv-formal/cores/`:
 ```
 mkdir -p quantiumv/design && cp <this-dir>/wrapper.sv <this-dir>/checks.cfg quantiumv/
 cp /mnt/c/Users/Potato/Desktop/core/design/{alu,decoder,register_file,csr_file,divider,c_expand,core}.sv quantiumv/design/
@@ -1062,7 +1062,7 @@ copy step.
 `satp`-pinning fix landed — see `checks.cfg`'s own `[assume !insn_.*_ch0
 !c_.*_ch0]` comment for `rvfi_csr_satp_*` for the full why). `satp` is not
 a CSR name riscv-formal's own macro generator recognizes at all (confirmed
-by grepping `~/riscv-formal/checks/rvfi_macros.vh` directly: zero
+by grepping `~/riscv/riscv-formal/checks/rvfi_macros.vh` directly: zero
 `` `rvformal_csr_satp_*`` matches, unlike mepc/mcause/medeleg/pmpcfg0/
 pmpaddr0 which all have the full macro family) — same gap `scause` has
 (see the fault-exclusion comment). `` `RVFI_WIRES``/`` `RVFI_CONN`` can
@@ -1083,7 +1083,7 @@ own git repo, so the patch below has to be reapplied after every fresh
 # add a bare wire declaration right after `RVFI_WIRES (inside module
 # rvfi_testbench's own body), and an extra named port connection on the
 # `rvfi_wrapper wrapper (...)` instantiation immediately below it, in
-# ~/riscv-formal/checks/rvfi_testbench.sv:
+# ~/riscv/riscv-formal/checks/rvfi_testbench.sv:
 #
 #   `RVFI_WIRES
 #   `RVFI_BUS_WIRES
@@ -1131,7 +1131,7 @@ shown together:
 ```
 
 **Fourth one-time hand-patch, a DIFFERENT shared file this time:
-`~/riscv-formal/checks/rvfi_macros.py`** — needed for `csrc_any_sepc`/
+`~/riscv/riscv-formal/checks/rvfi_macros.py`** — needed for `csrc_any_sepc`/
 `csrc_any_scause` specifically (see `checks.cfg`'s own comment on those
 two). Unlike `satp`/`rvfi_any_trap_taken` above (names riscv-formal's
 macro generator has never heard of, worked around by hand-declaring a
@@ -1154,14 +1154,14 @@ mepc/mcause themselves are registered, not the `sindex` field, which is
 for a single logical CSR reachable at different addresses per privilege
 level):
 ```python
-# in ~/riscv-formal/checks/rvfi_macros.py's csrs list, add:
+# in ~/riscv/riscv-formal/checks/rvfi_macros.py's csrs list, add:
     Csr("xlen", "sepc",              0x141,  None,  None),
     Csr("xlen", "scause",            0x142,  None,  None),
 ```
 then regenerate the checked-in `rvfi_macros.vh` (a plain generated
 artifact -- its own header says `// Generated by rvfi_macros.py`):
 ```sh
-cd ~/riscv-formal/checks && python3 rvfi_macros.py > rvfi_macros.vh
+cd ~/riscv/riscv-formal/checks && python3 rvfi_macros.py > rvfi_macros.vh
 ```
 Confirmed purely additive (0 removed/changed lines, only new `sepc`/
 `scause` macro-family blocks) via `diff` against the pre-patch file
@@ -1177,7 +1177,7 @@ hand-declared `wire [31:0]` instead of `` `RISCV_FORMAL_XLEN-1:0`` like
 every other data-width wire in the same file, silently truncating a
 64-bit register-sourced CSR write before it's ever compared. One-line fix:
 ```sh
-# in ~/riscv-formal/checks/rvfi_csrc_any_check.sv, change:
+# in ~/riscv/riscv-formal/checks/rvfi_csrc_any_check.sv, change:
 #   wire [31:0] csr_rsval = rvfi.insn[14] ? rvfi.insn[19:15] : rvfi.rs1_rdata;
 # to:
 #   wire [`RISCV_FORMAL_XLEN-1:0] csr_rsval = rvfi.insn[14] ? rvfi.insn[19:15] : rvfi.rs1_rdata;
@@ -1196,14 +1196,14 @@ way, not bare.)
 **AMO checks** need the vendored `generate.py` patched first (see its own
 "Resolved finding" above):
 ```
-patch -p1 -d ~/riscv-formal < <this-dir>/riscv-formal-amo.patch
-cd ~/riscv-formal/insns && python3 generate.py
-cp <this-dir>/isa_rv64ia.txt ~/riscv-formal/insns/isa_rv64ia.txt   # generate.py clobbers this, see its own gotcha note above
+patch -p1 -d ~/riscv/riscv-formal < <this-dir>/riscv-formal-amo.patch
+cd ~/riscv/riscv-formal/insns && python3 generate.py
+cp <this-dir>/isa_rv64ia.txt ~/riscv/riscv-formal/insns/isa_rv64ia.txt   # generate.py clobbers this, see its own gotcha note above
 ```
 Div/rem-family checks (`insn_div_ch0` etc.) need both the `[depth]`
 override already in this dir's `checks.cfg` (regenerate checks after any
-`checks.cfg` change: `cd ~/riscv-formal/cores/quantiumv && python3
-~/riscv-formal/checks/genchecks.py`) and a raised memory ceiling —
+`checks.cfg` change: `cd ~/riscv/riscv-formal/cores/quantiumv && python3
+~/riscv/riscv-formal/checks/genchecks.py`) and a raised memory ceiling —
 `ulimit -v 16000000` or higher, not the `8000000` used elsewhere in this
 doc, or `bitwuzla` crashes with `std::bad_alloc` partway through the
 deeper unroll.

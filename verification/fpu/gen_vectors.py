@@ -13,7 +13,7 @@ One line per case, all fields hex, space-separated:
 - flags: the fflags the instruction raises (NX 1, UF 2, OF 4, DZ 8, NV 16).
 
 Sources:
-- TestFloat (~/fp-tools/testfloat, see README.md) for add, sub, mul, div, sqrt, the four FMA forms, eq/lt/le and the
+- TestFloat (~/chip_design/fp-tools/testfloat, see README.md) for add, sub, mul, div, sqrt, the four FMA forms, eq/lt/le and the
   conversions;
 - a golden model here for sign injection, min/max, classify and the moves, which TestFloat does not generate.
 
@@ -26,13 +26,14 @@ unboxed pattern; --unboxed adds such cases.
 """
 import argparse
 import random
+import os
 import re
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
-TESTFLOAT_GEN = Path.home() / "fp-tools" / "testfloat" / "build" / "Linux-x86_64-GCC" / "testfloat_gen"
+TESTFLOAT_GEN = Path(os.environ.get("QV_TOOLS", Path.home() / "chip_design")) / "fp-tools" / "testfloat" / "build" / "Linux-x86_64-GCC" / "testfloat_gen"
 
 OP_FP, FMADD, FMSUB, FNMSUB, FNMADD = 0x53, 0x43, 0x47, 0x4B, 0x4F
 FMT = {"s": 0, "d": 1}

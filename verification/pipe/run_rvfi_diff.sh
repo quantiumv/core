@@ -20,13 +20,14 @@
 # --outdir keeps concurrent runs apart.
 #
 # Prints one PASS/FAIL line per seed, then RVFI_DIFF_SUMMARY. Logs for
-# failing seeds stay in verification/pipe/.results/.
+# failing seeds stay in $QV_RUNS/rvfi-diff.
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 cd "$(dirname "$0")/../.."
 REPO=$(pwd)
 
 SEEDS=20; FIRST=1; LEN=400; SER=0; BYP=1; GEN_ARGS=""; PIPE_DIR="$REPO/design/pipe"; DEFS=""
-OUT="$REPO/verification/pipe/.results"
+OUT="$QV_RUNS/rvfi-diff"
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-div)    GEN_ARGS="$GEN_ARGS --no-div"; shift ;;

@@ -18,7 +18,7 @@ make run PROG="main.c util.c start.S" CORE=pipe TRACE=1 CYCLES=50000000
 | `TRACE=1` | Also writes `trace.log`, with one line per retired instruction (pc, instruction, rd, memory access). Traces from two cores can be diffed with `verification/pipe/cmp_rvfi.py`. |
 | `CYCLES` | Simulation budget. The default is 10,000,000. |
 
-Build outputs go to `/tmp/qv_run_<core>/`:
+Build outputs go to `~/runs/quantiumv/run_<core>/` (`QV_RUNS` changes the folder, `--out` the whole path):
 - `prog.elf`
 - `prog.lst` (the disassembly)
 - `prog.hex`

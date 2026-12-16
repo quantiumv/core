@@ -18,6 +18,7 @@
 # --trace  also write OUT/trace.log, one line per retired instruction
 # --cycles simulation budget (default 10000000)
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 cd "$(dirname "$0")/../.." || exit 1
 REPO=$(pwd)
 
@@ -47,7 +48,7 @@ case "$FLOAT" in
     hard) MARCH=rv64imafdc_zicsr_zifencei; ABI=lp64d; CRT0="$REPO/verification/run/crt0_fp.s"; DEF="$DEF -DQV_FPU_EN=1" ;;
     *) echo "unknown --float: $FLOAT (expected soft or hard)" >&2; exit 2 ;;
 esac
-[ -n "$OUT" ] || OUT="/tmp/qv_run_${CORE}"
+[ -n "$OUT" ] || OUT="$QV_RUNS/run_${CORE}"
 mkdir -p "$OUT"
 
 # ---------------- build ----------------

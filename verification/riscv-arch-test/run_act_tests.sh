@@ -25,12 +25,13 @@
 # (with Svade), PMP (4 entries, G = 0) and Zicntr, so the Sv39, PMP and
 # counter tests run too.
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CONFIG="${CONFIG:-quantiumv-rv64im}"
 ELF_DIR="${1:-$REPO_ROOT/verification/riscv-arch-test/work/$CONFIG/elfs}"
-HEX_DIR="/tmp/act_hex_$$"
-VVP_BIN="/tmp/act_runner_tb_$$.vvp"
+HEX_DIR="$QV_RUNS/act/hex_$$"
+VVP_BIN="$QV_RUNS/act/runner_$$.vvp"
 CORE="${CORE:-pipe}"
 SUFFIX=""
 [ "$CONFIG" == "quantiumv-rv64im" ] || SUFFIX="_${CONFIG#quantiumv-}"
@@ -100,9 +101,9 @@ for elf in "${elfs[@]}"; do
 
     riscv64-unknown-elf-objcopy -O verilog --verilog-data-width=8 \
         -j .text.init -j .text.rvtest -j .data -j .text.rvmodel \
-        "$elf" "$hexfile" 2>/tmp/act_objcopy_err_$$.log
+        "$elf" "$hexfile" 2>"$HEX_DIR/objcopy_err.log"
     if [ $? -ne 0 ]; then
-        echo "$name: ERROR (objcopy failed: $(cat /tmp/act_objcopy_err_$$.log))" >> "$RESULTS_LOG"
+        echo "$name: ERROR (objcopy failed: $(cat "$HEX_DIR/objcopy_err.log"))" >> "$RESULTS_LOG"
         ERR=$((ERR + 1))
         continue
     fi
@@ -150,4 +151,4 @@ echo ""
 echo "$CONFIG ACT4 results: $PASS passed, $FAIL failed, $TIMEOUT timeout, $UNKNOWN unknown, $ERR error (of $total total)"
 echo "Per-test results: $RESULTS_LOG"
 
-rm -f /tmp/act_objcopy_err_$$.log
+rm -f "$HEX_DIR/objcopy_err.log"

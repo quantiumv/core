@@ -12,6 +12,7 @@
 # a later run unless --force or --only re-selects it. Parallel across a
 # bounded job pool (default: nproc).
 set -u
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
@@ -41,7 +42,7 @@ Usage: run_regress.sh [--core pipe|ref] [--only REGEX] [-j N]
                         per-tag results from a previous run.
   --list                Print the tags that would run, then exit.
   --outdir DIR          Where per-tag results/logs go (default:
-                        /tmp/qv_regress_<core>, with a hash of --defines added).
+                        $QV_RUNS/regress_<core>, with a hash of --defines added).
   --defines "A=1 B=0"   Preprocessor defines for every compile (the QV_PIPE_*
                         feature knobs).
 EOF
@@ -77,7 +78,7 @@ case "$CORE" in
 esac
 
 for d in $DEFINES; do CORE_DEFINE="$CORE_DEFINE -D$d"; done
-[ -n "$OUTDIR" ] || OUTDIR="/tmp/qv_regress_${CORE}${DEFINES:+_$(echo "$DEFINES" | sha1sum | cut -c1-6)}"
+[ -n "$OUTDIR" ] || OUTDIR="$QV_RUNS/regress_${CORE}${DEFINES:+_$(echo "$DEFINES" | sha1sum | cut -c1-6)}"
 mkdir -p "$OUTDIR"
 
 # Read design_files.list into a space-joined string (skip blank/# lines).
@@ -94,14 +95,14 @@ INCFLAGS="-I $REPO_ROOT/design -I $REPO_ROOT/design/defaults -I $REPO_ROOT/testb
 echo "=== Building firmware/testbench prerequisites ==="
 # "regress" builds every program a testbench loads ("all" is crt0.hex only), under run_lockstep.sh's lock since
 # both rebuild firmware/'s shared crt0.o
-flock "${TMPDIR:-/tmp}/qv_lockstep_fw.lock" make -C "$REPO_ROOT/firmware" regress >/tmp/qv_regress_firmware_build.log 2>&1
+flock "${TMPDIR:-/tmp}/qv_lockstep_fw.lock" make -C "$REPO_ROOT/firmware" regress >"$OUTDIR/firmware_build.log" 2>&1
 if [ $? -ne 0 ]; then
-    echo "firmware build FAILED -- see /tmp/qv_regress_firmware_build.log" >&2
+    echo "firmware build FAILED -- see $OUTDIR/firmware_build.log" >&2
     exit 1
 fi
-make -C "$REPO_ROOT/testbench" >/tmp/qv_regress_testbench_build.log 2>&1
+make -C "$REPO_ROOT/testbench" >"$OUTDIR/testbench_build.log" 2>&1
 if [ $? -ne 0 ]; then
-    echo "testbench fixture build FAILED -- see /tmp/qv_regress_testbench_build.log" >&2
+    echo "testbench fixture build FAILED -- see $OUTDIR/testbench_build.log" >&2
     exit 1
 fi
 

@@ -8,7 +8,8 @@
 # built with QV_FORMAL_NO_MUL ("nomul") or not ("full"), and the CPU time the solver processes used (wall
 # time is not shown: it includes any time the machine slept).
 set -u
-RVFORMAL=${RVFORMAL:-$HOME/riscv-formal}
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
+RVFORMAL=${RVFORMAL:-$QV_RUNS/riscv-formal}   # the work folder sync_core.sh makes
 ONLY="."; SUMMARY=0; DETAIL=0
 case "${1:-}" in
     ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f|pipe-w3h) ;;

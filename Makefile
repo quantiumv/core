@@ -22,7 +22,7 @@ run:
 	bash verification/run/run_prog.sh --core $(CORE) $(if $(FLOAT),--float $(FLOAT)) $(if $(TRACE),--trace) $(if $(CYCLES),--cycles $(CYCLES)) $(PROG)
 
 regress:
-	verification/regress/run_regress.sh --core $(CORE)
+	verification/regress/run_regress.sh --core $(CORE) --force
 
 lint:
 	verification/regress/lint.sh --core $(CORE)
@@ -44,7 +44,7 @@ LOCKSTEP_DUT ?= pipe
 lockstep:
 	verification/lockstep/run_lockstep.sh --mode selfproof --dut $(LOCKSTEP_DUT) $(LOCKSTEP_ARGS)
 
-# riscv-formal: copy CORE=pipe|ref into ~/riscv-formal and generate its
+# riscv-formal: copy CORE=pipe|ref into ~/runs/quantiumv/riscv-formal and generate its
 # checks; run them with verification/riscv-formal/run_sweep.sh. See
 # verification/riscv-formal/quantiumv_pipe/README.md.
 formal-sync:

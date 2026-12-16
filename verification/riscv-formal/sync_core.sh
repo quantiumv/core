@@ -1,8 +1,8 @@
 #!/bin/bash
 # sync_core.sh ref|pipe|pipe-rs0|pipe-full|pipe-amo|pipe-sv39|pipe-sb|pipe-dc|pipe-fpu|pipe-w2|pipe-w3|pipe-w3f|pipe-w3h -- copy a core's RTL, the shared
-# wrapper and its checks.cfg into the riscv-formal checkout and regenerate its
-# checks. Run under WSL. The checkout defaults to ~/riscv-formal (override
-# with RVFORMAL=...); it carries this repo's local patches, see
+# wrapper and its checks.cfg into a riscv-formal work folder and regenerate its
+# checks. Run under WSL. The work folder is $QV_RUNS/riscv-formal (override
+# with RVFORMAL=...), linked to the checkout, $QV_RISCV/riscv-formal (RVFORMAL_SRC=...), which has local patches: see
 # quantiumv/README.md. Regenerating deletes the core's old results.
 #
 #   ref       -> $RVFORMAL/cores/quantiumv       (the frozen multi-cycle reference,
@@ -50,9 +50,16 @@
 #
 # Then run the checks with run_sweep.sh.
 set -eu
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/env.sh"   # QV_RUNS
 cd "$(dirname "$0")/../.."
 REPO=$(pwd)
-RVFORMAL=${RVFORMAL:-$HOME/riscv-formal}
+RVFORMAL=${RVFORMAL:-$QV_RUNS/riscv-formal}
+RVFORMAL_SRC=${RVFORMAL_SRC:-$QV_RISCV/riscv-formal}
+for d in checks insns bus; do
+    [ ! -e "$RVFORMAL/$d" ] || continue
+    [ -d "$RVFORMAL_SRC/$d" ] || { echo "no riscv-formal checkout at $RVFORMAL_SRC (set RVFORMAL_SRC)" >&2; exit 1; }
+    mkdir -p "$RVFORMAL"; ln -sfn "$RVFORMAL_SRC/$d" "$RVFORMAL/$d"
+done
 
 REF=""
 case "${1:-}" in

@@ -9,6 +9,7 @@ x30, x29 and x28, which Sail's trace prints.
     python3 check_vectors_sail.py smoke.vec [--max N] [--chunk 12000]
 """
 import argparse
+import os
 import re
 import subprocess
 import sys
@@ -17,7 +18,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
-SAIL = Path.home() / "sail-install" / "bin" / "sail_riscv_sim"
+SAIL = Path(os.environ.get("QV_RISCV", Path.home() / "riscv")) / "sail-install" / "bin" / "sail_riscv_sim"
 OVERRIDES = [REPO / "verification" / "lockstep" / "sail_config_override.json", HERE / "sail_fd_override.json"]
 
 
