@@ -325,7 +325,8 @@ verified on its own (for the FPU: TestFloat, Sail and ACT).
   `time` cannot match Sail's. ACT is the evidence. `QV_ZICNTR_EN=0` builds
   the reference as before (the three CSRs do not exist, errata E10).
 - **Software and supervisor-timer interrupts (2026-12-22), behind
-  `QV_SWINT_EN`.** It defaults to 0 until the pipelined core has them. The
+  `QV_SWINT_EN`.** It defaulted to 0 until the pipelined core had them,
+  and is 1 since. The
   reference takes MSI (cause 3: the new `i_msip` input, in `soc.sv` the
   CLINT's `msip`), SSI (1) and STI (5, both set by software in `mip`), and
   `mip.MSIP` reads `i_msip` (`ref_csr_file.sv`). The choice follows Sail

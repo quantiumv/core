@@ -88,8 +88,10 @@ Detailed results: [verification](verification/pipe/README.md),
 
 ## Current limits
 
-- **Linux doesn't boot yet.** The core still needs supervisor timer and software
-  interrupts; the software side is in [`quantiumv/sdk`](https://github.com/quantiumv/sdk).
+- **Linux doesn't boot yet.** The core has everything Linux needs from it, including the
+  supervisor timer interrupt OpenSBI forwards. The software (OpenSBI build, device tree) is
+  in [`quantiumv/sdk`](https://github.com/quantiumv/sdk), and the FPGA board still needs a
+  real UART.
 - Misaligned loads and stores trap instead of being handled in hardware.
 - One core only (no multicore).
 
