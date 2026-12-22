@@ -87,6 +87,7 @@
  */
 module qv_commit #(
     parameter logic [63:0] RESET_PC = 64'h0,
+    parameter bit          SWINT_EN = 1'b0,      // MSI, SSI and STI are taken (QV_SWINT_EN)
     parameter int          COMMIT_W = 1          // O4: 2 (W3e: or 3) retire the entries behind the head when they may
 ) (
     input  logic                             clk,
@@ -187,7 +188,7 @@ module qv_commit #(
     input  logic [1:0]                       i_mstatus_mpp,
     input  logic                             i_mstatus_spp,
 
-    // interrupt sampling; only MEI/MTI/SEI (bits 11, 7, 9) are looked at
+    // interrupt sampling: MEI/MTI/SEI (bits 11, 7, 9), and with SWINT_EN MSI/SSI/STI (3, 1, 5)
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [63:0]                      i_mip = 64'b0,
     input  logic [63:0]                      i_mie = 64'b0,
@@ -346,20 +347,49 @@ module qv_commit #(
         ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)
         : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);
 
-    // priority MEI > MTI > SEI
+    // MSI (the CLINT's msip line), SSI and STI (set by software in mip): never pending without SWINT_EN
+    wire msi_pending = SWINT_EN & i_mie[3] & i_mip[3];
+    wire msi_to_s    = i_mideleg[3];
+    wire msi_enabled = msi_to_s
+        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)
+        : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);
+    wire ssi_pending = SWINT_EN & i_mie[1] & i_mip[1];
+    wire ssi_to_s    = i_mideleg[1];
+    wire ssi_enabled = ssi_to_s
+        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)
+        : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);
+    wire sti_pending = SWINT_EN & i_mie[5] & i_mip[5];
+    wire sti_to_s    = i_mideleg[5];
+    wire sti_enabled = sti_to_s
+        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)
+        : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);
+
     wire        mei_take = mei_pending && mei_enabled;
     wire        mti_take = mti_pending && mti_enabled;
     wire        sei_take = sei_pending && sei_enabled;
-    wire [3:0]  int_cause = mei_take ? 4'd11 : mti_take ? 4'd7 : sei_take ? 4'd9 : 4'd0;
-    wire        int_to_s  = mei_take ? mei_to_s : mti_take ? mti_to_s : sei_take ? sei_to_s : 1'b0;
+    wire        msi_take = msi_pending && msi_enabled;
+    wire        ssi_take = ssi_pending && ssi_enabled;
+    wire        sti_take = sti_pending && sti_enabled;
+    // Which one: an interrupt that goes to M before one that goes to S (Sail does the same,
+    // verification/reference/probes/irq_table.txt), and within each the spec's order MEI > MSI > MTI > SEI > SSI > STI.
+    // The vectors list them in that order, MEI first.
+    wire [5:0]  i_take = {mei_take, msi_take, mti_take, sei_take, ssi_take, sti_take};
+    wire [5:0]  i_to_s = {mei_to_s, msi_to_s, mti_to_s, sei_to_s, ssi_to_s, sti_to_s};
+    wire [5:0]  i_grp  = (|(i_take & ~i_to_s)) ? (i_take & ~i_to_s) : (i_take & i_to_s);
+    wire [3:0]  int_cause = i_grp[5] ? 4'd11 : i_grp[4] ? 4'd3 : i_grp[3] ? 4'd7 : i_grp[2] ? 4'd9
+                          : i_grp[1] ? 4'd1 : i_grp[0] ? 4'd5 : 4'd0;
+    wire        int_to_s  = (|i_take) && !(|(i_take & ~i_to_s));
 
     // The sample point for interrupts, halt requests and single steps: the cycle after a retirement,
     // outside Debug Mode. A halt request or an armed step is taken in preference to an interrupt
     // (ref_core.sv's debug_halt_req_entry / interrupt_taken pair), and to the head's commit.
     logic commit_q;
+    // The first retirement after a debug resume retires alone, so the sample point after it is where the reference
+    // (one at a time) has its own: an interrupt that was pending through the halt is then taken at the same place.
+    logic resumed_q;
     wire  sample_pt  = commit_q && !i_dbg_in_debug;
     wire  halt_take  = sample_pt && (i_dbg_halt_req || i_dbg_stepping);
-    wire  irq        = sample_pt && !(i_dbg_halt_req || i_dbg_stepping) && (mei_take || mti_take || sei_take);
+    wire  irq        = sample_pt && !(i_dbg_halt_req || i_dbg_stepping) && (|i_take);
     assign o_irq_taken      = irq;
     assign o_dbg_halt_entry = halt_take;
 
@@ -405,6 +435,9 @@ module qv_commit #(
     always_ff @(posedge clk) begin
         if (rst) commit_q <= 1'b0;
         else     commit_q <= commit;
+        if (rst)                resumed_q <= 1'b0;
+        else if (i_dbg_resume)  resumed_q <= 1'b1;
+        else if (commit)        resumed_q <= 1'b0;
     end
 
     assign o_fetch_hold   = i_head_valid && is_fence_i;
@@ -571,7 +604,8 @@ module qv_commit #(
         assign s_npc[k]  = e.next_pc;
         if (k == 0) begin : g_head
             assign s_pl[k]  = !is_trap && (c.cls != QV_FU_CSR) && (c.cls != QV_FU_SYS) && !c.serialize
-                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;
+                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping
+                              && !(SWINT_EN && resumed_q);
             assign s_ok[k]  = 1'b1;
             assign s_grp[k] = 1'b1;
             assign ret[k]   = commit;

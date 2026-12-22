@@ -324,6 +324,11 @@
 `ifndef QV_ZICNTR_EN
 `define QV_ZICNTR_EN 1
 `endif
+// The software and supervisor-timer interrupts: QV_SWINT_EN takes MSI (the i_msip line), SSI and STI (set by software in
+// mip) and makes mip.MSIP read i_msip; 0 never takes them. The reference reads the same define (see QV_ZICNTR_EN).
+`ifndef QV_SWINT_EN
+`define QV_SWINT_EN 0
+`endif
 
 module core
 #(
@@ -399,6 +404,7 @@ module core
     input  logic         i_mtip = 1'b0,
     input  logic         i_meip = 1'b0,
     input  logic         i_seip = 1'b0,
+    input  logic         i_msip = 1'b0,        // the CLINT's msip: machine software interrupt pending (QV_SWINT_EN)
     input  logic [63:0]  i_time = 64'b0,       // Zicntr: the platform's mtime, which the time CSR reads
     // (O5a) another master (the Debug Module's system bus access) wrote this RAM dword: its line leaves the D$
     input  logic         i_snoop_valid = 1'b0,
@@ -502,6 +508,7 @@ module core
     localparam bit FPU_EN = (`QV_FPU_EN != 0);
 `endif
     localparam bit ZICNTR_EN = (`QV_ZICNTR_EN != 0);
+    localparam bit SWINT_EN = (`QV_SWINT_EN != 0);
 
     localparam logic [63:0] RESET_PC = 64'h0;   // ref_core.sv's own reset pc
 
@@ -1742,7 +1749,7 @@ module core
     // satp through the Access Register path, which raises no redirect at all)
     assign fetch_xl_flush = c_sfence || dbg_in_debug || dbg_entry;
 
-    qv_commit #(.RESET_PC(RESET_PC), .COMMIT_W(COMMIT_W)) commit0 (
+    qv_commit #(.RESET_PC(RESET_PC), .COMMIT_W(COMMIT_W), .SWINT_EN(SWINT_EN)) commit0 (
         .clk(clk), .rst(rst),
         .i_head_valid(head_valid), .i_head_entry(head_entry), .i_head_tag(head_tag),
         .i_head_ctrl(head_ctrl), .i_lsu_res(lsu_res), .o_commit_pop(commit_pop),
@@ -1944,7 +1951,7 @@ module core
         .i_csr_wdata(dm_access_active ? i_dm_csr_wdata : c_csr_wdata),
         .i_instr_retired(c_instr_retired), .i_instr_retired2(c_instr_retired2), .i_instr_retired3(c_instr_retired3),
         .i_current_priv(priv),
-        .i_mtip(i_mtip), .i_meip(i_meip), .i_seip(i_seip), .i_time(i_time),
+        .i_mtip(i_mtip), .i_meip(i_meip), .i_seip(i_seip), .i_msip(SWINT_EN && i_msip), .i_time(i_time),
         .i_trap_taken(c_trap_taken), .i_trap_cause(c_trap_cause), .i_trap_val(c_trap_val),
         .i_trap_pc(arch_pc),
         .i_trap_to_s(c_trap_to_s), .i_mret_taken(c_mret_taken), .i_sret_taken(c_sret_taken),
