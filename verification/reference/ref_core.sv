@@ -250,6 +250,15 @@
 `ifndef QV_ZICNTR_EN
 `define QV_ZICNTR_EN 1
 `endif
+/*
+ * The software and supervisor-timer interrupts (a feature addition, README.md): with QV_SWINT_EN the machine software
+ * (MSI, the i_msip line), supervisor software (SSI) and supervisor timer (STI) interrupts are taken, and mip.MSIP reads
+ * i_msip. 0 leaves them never taken and MSIP reading 0. The pipelined core reads the same define and must get the same
+ * value.
+ */
+`ifndef QV_SWINT_EN
+`define QV_SWINT_EN 0
+`endif
 /* verilator lint_off DECLFILENAME */
 // Under -DQV_REF_AS_CORE this module is named `core`, deliberately not
 // matching this file's own name (ref_core.sv) -- the whole point of the
@@ -296,6 +305,7 @@ module ref_core
     input  logic         i_mtip = 1'b0,
     input  logic         i_meip = 1'b0,
     input  logic         i_seip = 1'b0,
+    input  logic         i_msip = 1'b0,        // the CLINT's msip: machine software interrupt pending (QV_SWINT_EN)
     input  logic [63:0]  i_time = 64'b0,       // Zicntr: the platform's mtime, which the time CSR reads
 
     /*
@@ -563,6 +573,7 @@ module ref_core
     localparam bit FPU_EN = (`QV_FPU_EN != 0);
 `endif
     localparam bit ZICNTR_EN = (`QV_ZICNTR_EN != 0);
+    localparam bit SWINT_EN = (`QV_SWINT_EN != 0);
 
     /* --------------------------------------------------------------- *
      * FSM state
@@ -4429,6 +4440,7 @@ module ref_core
 
         .i_current_priv(current_priv),
         .i_mtip(i_mtip),
+        .i_msip(SWINT_EN && i_msip),
         .i_meip(i_meip),
         .i_seip(i_seip),
         .i_time(i_time),
@@ -4555,21 +4567,56 @@ module ref_core
         ? ((current_priv == PRIV_U) ? 1'b1 : (current_priv == PRIV_S) ? mstatus_sie_w : 1'b0)
         : ((current_priv != PRIV_M) ? 1'b1 : mstatus_mie_w);
 
-    // Real relative priority order for the subset this core implements:
-    // MEI > MTI > SEI (the full spec order is MEI>MSI>MTI>SEI>SSI>STI>
-    // LCOFI; MSI/SSI/STI/LCOFI are all deliberately out of scope -- see
-    // the PMP+PLIC plan's own cross-cutting decision #7).
-    wire int_pending_and_enabled = (mei_pending && mei_enabled)
-                                 || (mti_pending && mti_enabled)
-                                 || (sei_pending && sei_enabled);
-    assign int_cause = (mei_pending && mei_enabled) ? 4'd11
-                      : (mti_pending && mti_enabled) ? 4'd7
-                      : (sei_pending && sei_enabled) ? 4'd9
-                                                      : 4'd0;
-    wire int_to_s        = (mei_pending && mei_enabled) ? mei_to_s
-                          : (mti_pending && mti_enabled) ? mti_to_s
-                          : (sei_pending && sei_enabled) ? sei_to_s
-                                                          : 1'b0;
+    // The software and supervisor-timer interrupts (a feature addition, README.md): MSI (bit 3, the CLINT's msip
+    // line), SSI (bit 1) and STI (bit 5, both set by software in mip). Without SWINT_EN they are never pending.
+    wire msi_pending = SWINT_EN && mie_w[3] && mip_w[3];
+    wire msi_to_s    = mideleg_w[3];
+    wire msi_enabled = msi_to_s
+        ? ((current_priv == PRIV_U) ? 1'b1 : (current_priv == PRIV_S) ? mstatus_sie_w : 1'b0)
+        : ((current_priv != PRIV_M) ? 1'b1 : mstatus_mie_w);
+    wire ssi_pending = SWINT_EN && mie_w[1] && mip_w[1];
+    wire ssi_to_s    = mideleg_w[1];
+    wire ssi_enabled = ssi_to_s
+        ? ((current_priv == PRIV_U) ? 1'b1 : (current_priv == PRIV_S) ? mstatus_sie_w : 1'b0)
+        : ((current_priv != PRIV_M) ? 1'b1 : mstatus_mie_w);
+    wire sti_pending = SWINT_EN && mie_w[5] && mip_w[5];
+    wire sti_to_s    = mideleg_w[5];
+    wire sti_enabled = sti_to_s
+        ? ((current_priv == PRIV_U) ? 1'b1 : (current_priv == PRIV_S) ? mstatus_sie_w : 1'b0)
+        : ((current_priv != PRIV_M) ? 1'b1 : mstatus_mie_w);
+
+    // Which interrupt is taken: the privileged spec's order, MEI > MSI > MTI > SEI > SSI > STI, first among those
+    // that go to M, then among those that go to S (an interrupt that goes to M is taken before one that goes to S,
+    // whatever their order: Sail does the same, probes/irq_table.txt). QV_MUTANT==19 (kill-matrix mutant): SSI and
+    // STI swap places in the order.
+    wire mei_m = mei_pending && mei_enabled && !mei_to_s;
+    wire msi_m = msi_pending && msi_enabled && !msi_to_s;
+    wire mti_m = mti_pending && mti_enabled && !mti_to_s;
+    wire sei_m = sei_pending && sei_enabled && !sei_to_s;
+    wire ssi_m = ssi_pending && ssi_enabled && !ssi_to_s;
+    wire sti_m = sti_pending && sti_enabled && !sti_to_s;
+    wire mei_s = mei_pending && mei_enabled && mei_to_s;
+    wire msi_s = msi_pending && msi_enabled && msi_to_s;
+    wire mti_s = mti_pending && mti_enabled && mti_to_s;
+    wire sei_s = sei_pending && sei_enabled && sei_to_s;
+    wire ssi_s = ssi_pending && ssi_enabled && ssi_to_s;
+    wire sti_s = sti_pending && sti_enabled && sti_to_s;
+    wire any_m = mei_m || msi_m || mti_m || sei_m || ssi_m || sti_m;
+    wire any_s = mei_s || msi_s || mti_s || sei_s || ssi_s || sti_s;
+    wire swap  = (QV_MUTANT == 19);
+    function automatic logic [3:0] pick(input logic mei, msi, mti, sei, ssi, sti, input logic swp);
+        if      (mei)                 pick = 4'd11;
+        else if (msi)                 pick = 4'd3;
+        else if (mti)                 pick = 4'd7;
+        else if (sei)                 pick = 4'd9;
+        else if (swp ? sti : ssi)     pick = swp ? 4'd5 : 4'd1;
+        else if (swp ? ssi : sti)     pick = swp ? 4'd1 : 4'd5;
+        else                          pick = 4'd0;
+    endfunction
+    wire int_pending_and_enabled = any_m || any_s;
+    assign int_cause = any_m ? pick(mei_m, msi_m, mti_m, sei_m, ssi_m, sti_m, swap)
+                             : pick(mei_s, msi_s, mti_s, sei_s, ssi_s, sti_s, swap);
+    wire int_to_s    = !any_m && any_s;
 
     logic commit_now_q;
     always_ff @(posedge clk) begin

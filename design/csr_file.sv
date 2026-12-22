@@ -168,6 +168,7 @@ module csr_file #(
     input  logic                          i_mtip = 1'b0,
     input  logic                          i_meip = 1'b0,
     input  logic                          i_seip = 1'b0,
+    input  logic                          i_msip = 1'b0,   // the CLINT's msip line (mip.MSIP, read-only)
     // Zicntr: the platform's mtime (the CLINT's), which the time CSR reads; unused without ZICNTR_EN
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [(`WORD_SIZE - 1):0]     i_time = '0,
@@ -1163,12 +1164,13 @@ module csr_file #(
     wire [7:0] pmp3cfg_val = {pmp3cfg_l_q, 2'b0, pmp3cfg_a_q, pmp3cfg_x_q, pmp3cfg_w_q, pmp3cfg_r_q};
     wire [(`WORD_SIZE - 1):0] pmpcfg0_val = {32'b0, pmp3cfg_val, pmp2cfg_val, pmp1cfg_val, pmp0cfg_val};
 
-    /* mip_effective: MTIP (bit 7) and MEIP (bit 11) are the platform's
-     * lines i_mtip/i_meip; SEIP (bit 9) is the software bit ORed with
+    /* mip_effective: MTIP (bit 7), MEIP (bit 11) and MSIP (bit 3) are the platform's
+     * lines i_mtip/i_meip/i_msip; SEIP (bit 9) is the software bit ORed with
      * i_seip (errata E11); SSIP and STIP are the software bits. Every
      * mip/sip read arm and o_mip below must go through this wire. */
     wire [(`WORD_SIZE - 1):0] mip_effective =
-        mip_q | (`WORD_SIZE'(i_meip) << 11) | (`WORD_SIZE'(i_seip) << 9) | (`WORD_SIZE'(i_mtip) << 7);
+        mip_q | (`WORD_SIZE'(i_meip) << 11) | (`WORD_SIZE'(i_seip) << 9) | (`WORD_SIZE'(i_mtip) << 7)
+              | (`WORD_SIZE'(i_msip) << 3);
     // csrrs/csrrc on mip modify the software SEIP, not the OR that was read (errata E11)
     assign o_csr_rmw_fix = (i_csr_addr == CSR_ADDR_MIP && i_seip && !mip_q[9]) ? (`WORD_SIZE'(1) << 9) : '0;
 

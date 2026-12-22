@@ -191,7 +191,7 @@ module soc (
     logic        wb_we, wb_cyc, wb_stb, wb_ack, wb_err;
     logic        wb_mem_lock;
     logic        icache_flush;
-    logic        clint_mtip;
+    logic        clint_mtip, clint_msip;
     logic [63:0] clint_mtime;      // Zicntr: the core's time CSR
     // plic_meip/plic_seip: forward-declared here (not near plic0's own
     // instantiation further down) -- core0's own instantiation, right
@@ -277,7 +277,7 @@ module soc (
         .wb_mem_stb_o(core_wb_mem_stb), .wb_mem_ack_i(core_wb_mem_ack), .wb_mem_err_i(core_wb_mem_err),
         .wb_mem_lock_o(wb_mem_lock),
         .icache_flush_o(icache_flush), .i_mtip(clint_mtip), .i_time(clint_mtime),
-        .i_meip(plic_meip), .i_seip(plic_seip),
+        .i_meip(plic_meip), .i_seip(plic_seip), .i_msip(clint_msip),
 `ifndef QV_REF_AS_CORE
         .i_snoop_valid(sba_we && sba_ack && !sba_err && !sba_addr[26]), .i_snoop_addr(sba_addr[31:3]),
         .wb_fetch_dat_hi_i(core_wb_fetch_dat_hi),
@@ -498,6 +498,7 @@ module soc (
         .addr_i(clint_addr), .dat_i(clint_dat_o), .dat_o(clint_dat_i), .sel_i(clint_sel),
         .ack_o(clint_ack), .err_o(clint_err), .cyc_i(clint_cyc), .stb_i(clint_stb), .we_i(clint_we),
         .mtip_o(clint_mtip),
+        .msip_o(clint_msip),
         .mtime_o(clint_mtime)
     );
 

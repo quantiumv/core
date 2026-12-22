@@ -85,6 +85,7 @@ module clint (
     output logic         err_o,
 
     output logic mtip_o,
+    output logic msip_o,                  // msip bit 0: the hart's machine software interrupt line
     output logic [63:0] mtime_o           // Zicntr: the core's time CSR reads it
 );
     localparam logic [15:0] MSIP_OFF     = 16'h0000;
@@ -138,6 +139,7 @@ module clint (
     end
 
     assign mtip_o = (mtime_q >= mtimecmp_q);
+    assign msip_o = msip_q;
 
     always @(posedge clk) begin
         if (rst) begin

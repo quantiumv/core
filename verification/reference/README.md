@@ -324,6 +324,19 @@ verified on its own (for the FPU: TestFloat, Sail and ACT).
   says little here: its programs never read the counters, and `cycle` and
   `time` cannot match Sail's. ACT is the evidence. `QV_ZICNTR_EN=0` builds
   the reference as before (the three CSRs do not exist, errata E10).
+- **Software and supervisor-timer interrupts (2026-12-22), behind
+  `QV_SWINT_EN`.** It defaults to 0 until the pipelined core has them. The
+  reference takes MSI (cause 3: the new `i_msip` input, in `soc.sv` the
+  CLINT's `msip`), SSI (1) and STI (5, both set by software in `mip`), and
+  `mip.MSIP` reads `i_msip` (`ref_csr_file.sv`). The choice follows Sail
+  (`probes/irq_table.txt`): an interrupt that goes to M is taken before one
+  that goes to S, and within each the order is MEI, MSI, MTI, SEI, SSI,
+  STI. Enables are the existing rule per source; the reserved privilege
+  2'b10 takes no delegated interrupt, as before. `QV_SWINT_EN=0` never
+  takes the three; the choice among the old three is unchanged, because
+  since errata E11 MEI and MTI cannot be delegated. Kill-matrix mutant 19
+  swaps SSI and STI in the order. Evidence: `core_swint_tb` (both cores),
+  the Sail diff with `qvgen --swint`, ACT.
 - **O4 (2026-11-10): `csr_file`'s `i_instr_retired2`.** The pipelined core
   can retire two instructions a cycle, so `csr_file` takes a second
   retirement pulse (minstret counts both). It defaults to 0 and the
@@ -397,6 +410,7 @@ never the register indices mutant 1 needs).
 | 16 | An FP register write does not set mstatus.FS Dirty (F/D) | ref_core.sv, `csr_file0`'s `i_fp_frd_we` |
 | 17 | A dynamic rounding mode (rm = 7) ignores frm and rounds to nearest (F/D) | ref_core.sv, `fpdec0`'s `i_frm` |
 | 18 | A counter read in U ignores scounteren (Zicntr) | ref_core.sv, `cnt_ok` |
+| 19 | SSI and STI swap places in the interrupt order (QV_SWINT_EN) | ref_core.sv, `pick` |
 
 All 13 are caught (a REF-vs-REF run reports `LOCKSTEP_RESULT: FAIL`):
 `verification/lockstep/run_kill_matrix.sh` runs each against `#(0)`
