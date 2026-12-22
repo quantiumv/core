@@ -39,13 +39,13 @@
   },
   {
    "name": "an interrupt beats a halt request and a step",
-   "old": "wire  irq        = sample_pt && !(i_dbg_halt_req || i_dbg_stepping) && (mei_take || mti_take || sei_take);",
-   "new": "wire  irq        = sample_pt && (mei_take || mti_take || sei_take);"
+   "old": "wire  irq        = sample_pt && !(i_dbg_halt_req || i_dbg_stepping) && (|i_take);",
+   "new": "wire  irq        = sample_pt && (|i_take);"
   },
   {
    "name": "an interrupt is not blocked while only a step is armed",
-   "old": "wire  irq        = sample_pt && !(i_dbg_halt_req || i_dbg_stepping) && (mei_take || mti_take || sei_take);",
-   "new": "wire  irq        = sample_pt && !(i_dbg_halt_req) && (mei_take || mti_take || sei_take);"
+   "old": "wire  irq        = sample_pt && !(i_dbg_halt_req || i_dbg_stepping) && (|i_take);",
+   "new": "wire  irq        = sample_pt && !(i_dbg_halt_req) && (|i_take);"
   },
   {
    "name": "a step does not enter Debug Mode",

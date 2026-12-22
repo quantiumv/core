@@ -44,28 +44,28 @@
   },
   {
    "name": "a mispredicted head pairs",
-   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
-   "new": "                              && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;"
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping",
+   "new": "                              && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping"
   },
   {
    "name": "a FENCE head pairs",
-   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
-   "new": "                              && !e.mispredict && !s_atomic && !i_pb_active && !i_dbg_stepping;"
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping",
+   "new": "                              && !e.mispredict && !s_atomic && !i_pb_active && !i_dbg_stepping"
   },
   {
    "name": "an atomic head pairs",
-   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
-   "new": "                              && !e.mispredict && !s_fence && !i_pb_active && !i_dbg_stepping;"
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping",
+   "new": "                              && !e.mispredict && !s_fence && !i_pb_active && !i_dbg_stepping"
   },
   {
    "name": "pairs in a Program Buffer run",
-   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
-   "new": "                              && !e.mispredict && !s_fence && !s_atomic && !i_dbg_stepping;"
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping",
+   "new": "                              && !e.mispredict && !s_fence && !s_atomic && !i_dbg_stepping"
   },
   {
    "name": "pairs in a single step",
-   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping;",
-   "new": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active;"
+   "old": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active && !i_dbg_stepping",
+   "new": "                              && !e.mispredict && !s_fence && !s_atomic && !i_pb_active"
   },
   {
    "name": "pairs with no second",

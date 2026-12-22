@@ -1,0 +1,97 @@
+{
+ "dut": "design/pipe/qv_commit.sv",
+ "tb": "design/pipe/qv_commit_tb.sv",
+ "files": [
+  "design/pipe/qv_pkg.sv",
+  "design/pipe/qv_commit.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench",
+  "-Pqv_commit_tb.SWINT=1"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "MSI is never pending",
+   "old": "wire msi_pending = SWINT_EN & i_mie[3] & i_mip[3];",
+   "new": "wire msi_pending = 1'b0;"
+  },
+  {
+   "name": "SSI is never pending",
+   "old": "wire ssi_pending = SWINT_EN & i_mie[1] & i_mip[1];",
+   "new": "wire ssi_pending = 1'b0;"
+  },
+  {
+   "name": "STI reads MTIP",
+   "old": "wire sti_pending = SWINT_EN & i_mie[5] & i_mip[5];",
+   "new": "wire sti_pending = SWINT_EN & i_mie[5] & i_mip[7];"
+  },
+  {
+   "name": "STI ignores mie",
+   "old": "wire sti_pending = SWINT_EN & i_mie[5] & i_mip[5];",
+   "new": "wire sti_pending = SWINT_EN & i_mip[5];"
+  },
+  {
+   "name": "SSI delegation ignored",
+   "old": "wire ssi_to_s    = i_mideleg[1];",
+   "new": "wire ssi_to_s    = 1'b0;"
+  },
+  {
+   "name": "STI delegation read from SSI's bit",
+   "old": "wire sti_to_s    = i_mideleg[5];",
+   "new": "wire sti_to_s    = i_mideleg[1];"
+  },
+  {
+   "name": "MSI delegable",
+   "old": "wire msi_to_s    = i_mideleg[3];",
+   "new": "wire msi_to_s    = 1'b1;"
+  },
+  {
+   "name": "SSI enable ignores SIE",
+   "old": "wire ssi_enabled = ssi_to_s\n        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)",
+   "new": "wire ssi_enabled = ssi_to_s\n        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? 1'b1 : 1'b0)"
+  },
+  {
+   "name": "STI enable ignores MIE in M",
+   "old": "wire sti_enabled = sti_to_s\n        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)\n        : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);",
+   "new": "wire sti_enabled = sti_to_s\n        ? ((priv_q == QV_PRIV_U) ? 1'b1 : (priv_q == QV_PRIV_S) ? i_mstatus_sie : 1'b0)\n        : 1'b1;"
+  },
+  {
+   "name": "one flat order: no M group first",
+   "old": "wire [5:0]  i_grp  = (|(i_take & ~i_to_s)) ? (i_take & ~i_to_s) : (i_take & i_to_s);",
+   "new": "wire [5:0]  i_grp  = i_take;"
+  },
+  {
+   "name": "the S group first",
+   "old": "wire [5:0]  i_grp  = (|(i_take & ~i_to_s)) ? (i_take & ~i_to_s) : (i_take & i_to_s);",
+   "new": "wire [5:0]  i_grp  = (|(i_take & i_to_s)) ? (i_take & i_to_s) : (i_take & ~i_to_s);"
+  },
+  {
+   "name": "MTI outranks MSI",
+   "old": "i_grp[4] ? 4'd3 : i_grp[3] ? 4'd7",
+   "new": "i_grp[3] ? 4'd7 : i_grp[4] ? 4'd3"
+  },
+  {
+   "name": "STI outranks SSI",
+   "old": "i_grp[1] ? 4'd1 : i_grp[0] ? 4'd5",
+   "new": "i_grp[0] ? 4'd5 : i_grp[1] ? 4'd1"
+  },
+  {
+   "name": "SSI reports cause 5",
+   "old": "i_grp[1] ? 4'd1 :",
+   "new": "i_grp[1] ? 4'd5 :"
+  },
+  {
+   "name": "route: S whenever anything goes to S",
+   "old": "wire        int_to_s  = (|i_take) && !(|(i_take & ~i_to_s));",
+   "new": "wire        int_to_s  = |(i_take & i_to_s);"
+  }
+ ]
+}

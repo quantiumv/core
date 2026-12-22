@@ -44,8 +44,8 @@
   },
   {
    "name": "SEI enable ignores the privilege (MIE only)",
-   "old": "        : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);\n\n    // priority MEI > MTI > SEI",
-   "new": "        : i_mstatus_mie;\n\n    // priority MEI > MTI > SEI"
+   "old": "        : ((priv_q != QV_PRIV_M) ? 1'b1 : i_mstatus_mie);\n\n    // MSI (the CLINT",
+   "new": "        : i_mstatus_mie;\n\n    // MSI (the CLINT"
   },
   {
    "name": "MEI never delegated",
@@ -104,17 +104,17 @@
   },
   {
    "name": "MTI outranks MEI",
-   "old": "wire [3:0]  int_cause = mei_take ? 4'd11 : mti_take ? 4'd7 : sei_take ? 4'd9 : 4'd0;",
-   "new": "wire [3:0]  int_cause = mti_take ? 4'd7 : mei_take ? 4'd11 : sei_take ? 4'd9 : 4'd0;"
+   "old": "int_cause = i_grp[5] ? 4'd11 : i_grp[4] ? 4'd3 : i_grp[3] ? 4'd7",
+   "new": "int_cause = i_grp[3] ? 4'd7 : i_grp[4] ? 4'd3 : i_grp[5] ? 4'd11"
   },
   {
    "name": "SEI outranks MTI",
-   "old": "wire [3:0]  int_cause = mei_take ? 4'd11 : mti_take ? 4'd7 : sei_take ? 4'd9 : 4'd0;",
-   "new": "wire [3:0]  int_cause = mei_take ? 4'd11 : sei_take ? 4'd9 : mti_take ? 4'd7 : 4'd0;"
+   "old": "i_grp[3] ? 4'd7 : i_grp[2] ? 4'd9",
+   "new": "i_grp[2] ? 4'd9 : i_grp[3] ? 4'd7"
   },
   {
    "name": "route follows the MTI whatever is taken",
-   "old": "wire        int_to_s  = mei_take ? mei_to_s : mti_take ? mti_to_s : sei_take ? sei_to_s : 1'b0;",
+   "old": "wire        int_to_s  = (|i_take) && !(|(i_take & ~i_to_s));",
    "new": "wire        int_to_s  = mti_to_s;"
   },
   {
