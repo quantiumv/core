@@ -267,6 +267,14 @@ swint_test:
 	riscv64-unknown-elf-objdump -d swint_test.elf
 	riscv64-unknown-elf-objcopy -O verilog -j .text -j .rodata -j .data --verilog-data-width=8 swint_test.elf swint_test.hex
 
+# OpenSBI's timer sequence and an IPI on the full SoC (QV_SWINT_EN): testbench/soc_swint_tb.sv runs it on either core.
+linux_timer_test:
+	riscv64-unknown-elf-as $(ASFLAGS) crt0.s -o crt0.o
+	riscv64-unknown-elf-as $(PRIV_ASFLAGS) linux_timer_test.s -o linux_timer_test.o
+	riscv64-unknown-elf-ld -T link.ld -o linux_timer_test.elf crt0.o linux_timer_test.o
+	riscv64-unknown-elf-objdump -d linux_timer_test.elf
+	riscv64-unknown-elf-objcopy -O verilog -j .text -j .rodata -j .data --verilog-data-width=8 linux_timer_test.elf linux_timer_test.hex
+
 # Zicntr: firmware/zicntr_test.s reads cycle, time and instret at every privilege under the counter enables;
 #   testbench/core_zicntr_tb.sv runs it on either core.
 zicntr_test:
@@ -280,7 +288,7 @@ zicntr_test:
 #   .gitignore keeps out of a clone. None of the targets is a file target, so each run rebuilds every image from
 #   its current source. "all" stays crt0.hex only, for its other callers.
 regress: all csr_test m_test priv_test a_test c_test hello_c interrupt_test uart_plic_meip_test \
-         uart_plic_seip_test sv39_real_test m10_debug_test pmp_spec_test zicntr_test swint_test
+         uart_plic_seip_test sv39_real_test m10_debug_test pmp_spec_test zicntr_test swint_test linux_timer_test
 
 # every target rewrites the shared crt0.o, so a -j build would race on it
 .NOTPARALLEL:

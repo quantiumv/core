@@ -88,6 +88,7 @@ tb_priv_encode_crosscheck_tb|testbench/priv_encode_crosscheck_tb.sv||testbench|r
 tb_riscv_encode_crosscheck_tb|testbench/riscv_encode_crosscheck_tb.sv||testbench|ref,pipe|pass|
 tb_soc_c_regression_tb|testbench/soc_c_regression_tb.sv||design|ref,pipe|pass|
 tb_soc_interrupt_tb|testbench/soc_interrupt_tb.sv||design|ref,pipe|pass|
+tb_soc_swint_tb|testbench/soc_swint_tb.sv||design|ref,pipe|pass||-DQV_SWINT_EN=1
 tb_soc_tb|testbench/soc_tb.sv||design|ref,pipe|pass|
 tb_soc_uart_rx_tb|testbench/soc_uart_rx_tb.sv||design|ref,pipe|pass|
 tb_soc_uart_plic_tb|testbench/soc_uart_plic_tb.sv||design|ref,pipe|pass||-DQV_PIPE_COMMIT_W=1
