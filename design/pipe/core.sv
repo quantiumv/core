@@ -52,7 +52,7 @@
  * delegation and the privilege rules (CSR access, TSR, TVM), and RVC:
  * compressed instructions on any 2-byte boundary, including 32-bit ones
  * that straddle two fetched dwords. Everything else decodes as an
- * illegal-instruction trap. Interrupts (MEI, MTI, SEI) are taken as ref_core.sv
+ * illegal-instruction trap. Interrupts (MEI, MSI, MTI, SEI, SSI, STI) are taken as ref_core.sv
  * takes them, only in the cycle after a retirement, and the PMP is
  * checked on the fetch (in decode) and on the data accesses (in the LSU).
  * Debug: halt requests, resume and single steps, taken at the same sample
@@ -325,9 +325,10 @@
 `define QV_ZICNTR_EN 1
 `endif
 // The software and supervisor-timer interrupts: QV_SWINT_EN takes MSI (the i_msip line), SSI and STI (set by software in
-// mip) and makes mip.MSIP read i_msip; 0 never takes them. The reference reads the same define (see QV_ZICNTR_EN).
+// mip) and makes mip.MSIP read i_msip; 0 never takes them (1 by default since R6). The reference reads the same define
+// (see QV_ZICNTR_EN).
 `ifndef QV_SWINT_EN
-`define QV_SWINT_EN 0
+`define QV_SWINT_EN 1
 `endif
 
 module core

@@ -253,11 +253,11 @@
 /*
  * The software and supervisor-timer interrupts (a feature addition, README.md): with QV_SWINT_EN the machine software
  * (MSI, the i_msip line), supervisor software (SSI) and supervisor timer (STI) interrupts are taken, and mip.MSIP reads
- * i_msip. 0 leaves them never taken and MSIP reading 0. The pipelined core reads the same define and must get the same
- * value.
+ * i_msip. 0 leaves them never taken and MSIP reading 0 (1 by default since the pipelined core has them). The pipelined
+ * core reads the same define and must get the same value.
  */
 `ifndef QV_SWINT_EN
-`define QV_SWINT_EN 0
+`define QV_SWINT_EN 1
 `endif
 /* verilator lint_off DECLFILENAME */
 // Under -DQV_REF_AS_CORE this module is named `core`, deliberately not
