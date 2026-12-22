@@ -2,7 +2,7 @@
 # verification/lockstep/run_kill_matrix.sh -- the lockstep harness against its mutants (P3.4's kill matrix).
 # Run under WSL bash:  wsl bash -lc "verification/lockstep/run_kill_matrix.sh [--random-count N] [-j N] [--outdir DIR] [--only 1,5,9] [--sim verilator] [--mode-b]"
 #
-# Each ref_core mutant (QV_MUTANT_B = 1..18, see ref_core.sv) runs against the reference through run_lockstep.sh
+# Each ref_core mutant (QV_MUTANT_B = 1..19, see ref_core.sv) runs against the reference through run_lockstep.sh
 # --mode mutant, and at least one corpus entry must FAIL: that is the proof the comparator can see that kind of
 # bug. Most mutants are caught by the ordinary corpus (act + fw + random); three need a corpus and an option of
 # their own:
@@ -11,6 +11,8 @@
 #   13 PTE-read PMP denial as page fault   the random corpus with --pmp, whose pocket can forbid a walk's PTE read
 #   14-17 the F/D mutants                  the random corpus with FP instructions (--isa imafdc), both cores built
 #                                          with QV_FPU_EN=1
+#   19 SSI and STI swapped in the order   the random corpus with software interrupts (--swint), both cores built
+#                                          with QV_SWINT_EN=1
 # (11, a TLB hit skipping the permission re-check, and 12, SFENCE.VMA not flushing, are Sv39 mutants the default
 # random profile catches: it translates. 18, U ignoring scounteren, it catches too: its bodies run in U with random
 # counter enables and read the counters.)
@@ -27,7 +29,7 @@ JOBS=3
 OUT=$QV_RUNS/kill_matrix
 SIM=iverilog
 MODEB=()
-ONLY="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18"
+ONLY="1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19"
 ENTRIES='fw_|random_|act_(I-add-00|I-sb-00|I-bltu-00|I-fence-00|ExceptionsZc-00|U-00|S-00|Zca-c.addi16sp-00)'
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -53,6 +55,8 @@ for m in ${ONLY//,/ }; do
             envp=(QV_RANDOM_PROFILE='--isa imac --priv msu --pmp --smc --sv39') ;;
         14|15|16|17) args=(--corpus random --random-count "$COUNT" --defines "QV_FPU_EN=1")
             envp=(QV_RANDOM_PROFILE='--isa imafdc --priv msu --pmp --smc --sv39') ;;
+        19) args=(--corpus random --random-count "$COUNT" --defines "QV_SWINT_EN=1")
+            envp=(QV_RANDOM_PROFILE='--isa imac --priv msu --swint --smc') ;;
         *) args=(--corpus all --only "$ENTRIES" --random-count "$COUNT") ;;
     esac
     log="$OUT/mutant_$m.log"

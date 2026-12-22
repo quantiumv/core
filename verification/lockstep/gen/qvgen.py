@@ -192,6 +192,12 @@ class Program:
         # MAGIC clear, and idioms that keep the S-level interrupts out of their windows. Not with
         # --sail-safe (no MMIO). With --sv39 the MAGIC page is mapped for the S handler.
         self.irq = bool(args.irq) and not args.sail_safe
+        # --swint: the body also sets software interrupts pending (mip.SSIP/STIP/SEIP from M, sip.SSIP from S) and
+        # enables MSI, SSI and STI; the harness's --irq-mode 3 adds the MSIP line. It needs the same transparent
+        # handlers as --irq (irq_any), but no MMIO, so it also runs under --sail-safe against Sail (no pins there)
+        self.swint = bool(getattr(args, "swint", False))
+        self.irq_any = self.irq or self.swint
+        self.fwd_sti = False      # --swint: the M handler forwards a machine timer interrupt as STIP, as OpenSBI does
         # --sv39: where the data window lives (x27) and the page flags the preamble chose, see plan_sv39
         self.data_base = SANDBOX_BASE
         self.sv_mode = "ident"
@@ -367,7 +373,7 @@ def emit_m_ext(p: Program, recent: list[int]):
 def _scratch_csr(p: Program) -> str:
     """A CSR the body may read and write freely: the scratch register of its trap level, or, with interrupts on, that
     level's tval (the interrupt handlers keep their save-area pointers in the scratch registers)."""
-    if p.irq:
+    if p.irq_any:
         return "stval" if p.args.priv == "msu" else "mtval"
     return "sscratch" if p.args.priv == "msu" else "mscratch"
 
@@ -1451,9 +1457,9 @@ def _emit_csr_access(p: Program, recent: list[int], csr: str):
 def emit_priv_csr(p: Program, recent: list[int]):
     # under --irq the scratch CSRs hold the handlers' save-area pointers, and sip / mip show the
     # injected pins, whose visibility cycle differs between cores
-    s_rw = [c for c in _S_RW if not (p.irq and c == "sscratch")]
-    s_ro = [c for c in _S_RO if not (p.irq and c == "sip")]
-    m_any = [c for c in _M_ANY if not (p.irq and c in ("mscratch", "mip"))]
+    s_rw = [c for c in _S_RW if not (p.irq_any and c == "sscratch")]
+    s_ro = [c for c in _S_RO if not (p.irq_any and c == "sip")]
+    m_any = [c for c in _M_ANY if not (p.irq_any and c in ("mscratch", "mip"))]
     r = p.rng.random()
     if p.body_priv2 and p.rng.random() < 0.2:
         r = 0.91        # privilege 2's own scounteren idiom below, often: the only place a stale enable could show
@@ -1506,7 +1512,7 @@ def emit_priv_op(p: Program, recent: list[int]):
         r += 0.30           # a legal sret at privilege 2 would drop to S or U for good: keep the body there
     if r < 0.30:
         nxt = Label("sret")
-        if p.irq:
+        if p.irq_any:
             # an S-level interrupt between the sepc write and the sret would overwrite sepc, and the
             # sret would then return to the interrupted pc for ever: keep SIE clear across the window
             # (M-level ones don't touch sepc), set SPIE so the sret turns SIE back on, and set it
@@ -1521,7 +1527,7 @@ def emit_priv_op(p: Program, recent: list[int]):
             # random_210022)
             p.e("    .balign 32")
         p.e("    csrw    sepc, x6")
-        if p.irq:
+        if p.irq_any:
             p.e("    li      x6, 0x20")                           # sstatus.SPIE
             p.e("    csrs    sstatus, x6")
         p.e("    li      x6, 0x100")                              # sstatus.SPP
@@ -1533,7 +1539,7 @@ def emit_priv_op(p: Program, recent: list[int]):
         p.e(f"    {'csrs' if spp_s else 'csrc'}    sstatus, x6")
         p.e("    sret")
         p.e(f"{nxt}:")
-        if p.irq and p.body_sie:
+        if p.irq_any and p.body_sie:
             p.e("    csrsi   sstatus, 2")
     elif r < 0.40:
         p.e("    mret")
@@ -2108,7 +2114,7 @@ def emit_handlers(p: Program):
     m_not_epi = Label("mnotepi")
 
     m_pro, m_epi, s_pro, s_epi = [], [], [], []
-    if p.irq:
+    if p.irq_any:
         # save x5-x8 on entry and restore them on every return: the scratch CSR holds the save-area
         # pointer, swapped with x5 to get a register to address it with
         for csr, pro, epi in (("mscratch", m_pro, m_epi), ("sscratch", s_pro, s_epi)):
@@ -2130,10 +2136,14 @@ def emit_handlers(p: Program):
         # Best-effort MAGIC_IRQ_CLR write -- harmless against today's
         # flat-SRAM smoke-test harness (no MMIO device there yet; this
         # is the forward reference to P3.4's lockstep_mmio.sv, see the
-        # module docstring).
-        "    li      x6, 0x0400F004",
-        "    li      x7, 1",
-        "    sw      x7, 0(x6)",
+        # module docstring). Only with the harness's pins (--irq): there is no MMIO under --sail-safe, and without
+        # --irq no PMP region or page lets the S handler reach it.
+        *([] if not p.irq else ["    li      x6, 0x0400F004", "    li      x7, 1", "    sw      x7, 0(x6)"]),
+        # --swint: clear the software pending bits (an interrupt to M may be one of them), and with fwd_sti turn a
+        # machine timer interrupt into a supervisor one, as OpenSBI does
+        *(["    csrw    mip, x0"] if p.swint else []),
+        *(["    csrr    x6, mcause", "    andi    x6, x6, 0xFF", "    li      x7, 7", f"    bne     x6, x7, {m_ret}",
+           "    li      x6, 0x20", "    csrs    mip, x6"] if p.swint and p.fwd_sti else []),
         f"    j       {m_ret}",
         f"{m_sync}:",
     ]
@@ -2248,9 +2258,12 @@ def emit_handlers(p: Program):
             "    csrr    x5, scause",
             f"    bge     x5, x0, {s_sync}",
             f"{s_intr}:",
-            "    li      x6, 0x0400F004",
-            "    li      x7, 1",
-            "    sw      x7, 0(x6)",
+            *([] if not p.irq else ["    li      x6, 0x0400F004", "    li      x7, 1", "    sw      x7, 0(x6)"]),
+            # --swint: S clears SSIP itself; STIP and SEIP it cannot clear (only M can), so it masks STI or SEI until
+            # the body enables it again
+            *(["    csrr    x6, scause", "    andi    x6, x6, 0xFF", "    li      x7, 1", f"    bne     x6, x7, {s_intr}_mask",
+               "    csrci   sip, 2", f"    j       {s_ret}", f"{s_intr}_mask:", "    sll     x7, x7, x6", "    csrc    sie, x7"]
+              if p.swint else []),
             f"    j       {s_ret}",
             f"{s_sync}:",
         ]
@@ -2969,7 +2982,7 @@ def emit_trap_delegation(p: Program):
     p.li(6, bits)
     p.e("    csrw    medeleg, x6")
     mideleg = 0 if p.tsr else 0x222   # STIP|SEIP|SSIP delegated
-    if p.irq and not p.tsr:
+    if p.irq_any and not p.tsr:
         # SEI (bit 9) is in 0x222 already; writes of MTI (7) and MEI (11) do not stick (errata E11: only SSI, STI
         # and SEI can be delegated), which both cores must agree on
         if p.rng.random() < 0.4:
@@ -2978,6 +2991,13 @@ def emit_trap_delegation(p: Program):
             mideleg |= 1 << 11
         if p.rng.random() < 0.3:
             mideleg &= ~(1 << 9)
+        if p.swint:
+            # SSI and STI go to M about a third of the time each, so both destinations and the order between the two
+            # groups get exercised
+            for b in (1, 5):
+                if p.rng.random() < 0.35:
+                    mideleg &= ~(1 << b)
+            p.fwd_sti = p.rng.random() < 0.5
     p.li(6, mideleg)
     p.e("    csrw    mideleg, x6")
     if p.priv_ext:
@@ -3035,6 +3055,22 @@ def emit_msu_minimal_pmp(p: Program):
     p.e("    csrw    pmpcfg0, x6")
 
 
+def emit_swint(p: Program):
+    """--swint: set software interrupts pending, or turn their enables back on (a handler masks STI and SEI in S).
+    In M: mip.SSIP/STIP/SEIP and mie; in S: sip.SSIP and sie (both only reach delegated bits); in U and privilege 2,
+    nothing (sip is not reachable from U)."""
+    if p.args.priv == "m":
+        bits = p.rng.choice([0x2, 0x20, 0x200, 0x22, 0x222])
+        p.li(6, bits)
+        p.e(f"    {p.rng.choice(['csrs    mip', 'csrs    mie'])}, x6")
+    elif not p.body_u and not p.body_priv2:
+        if p.rng.random() < 0.6:
+            p.e("    csrsi   sip, 2")
+        else:
+            p.li(6, p.rng.choice([0x20, 0x200, 0x222]))
+            p.e("    csrs    sie, x6")
+
+
 def emit_irq_setup(p: Program):
     """--irq: the handlers' save-area pointers and the enables for the injected sources. Interrupts stay
     off until the body starts (MIE for an M body, below; SIE for an S body, after s_mode_entry; a U body
@@ -3046,11 +3082,19 @@ def emit_irq_setup(p: Program):
         p.e("    la      x6, ssave")
         p.e("    csrw    sscratch, x6")
     bits = 0
-    for b in (7, 9, 11):
+    # the pins' sources (none under --sail-safe: Sail's own mtimecmp is 0, so its MTIP is always pending), and with
+    # --swint the software ones and MSI
+    pins = () if p.args.sail_safe else ((7, 9, 11) if p.irq else ())
+    # (MSI is a pin too, raised by the harness's --irq-mode 3 and cleared only through MAGIC: with --irq only)
+    for b in pins + (((1, 5, 9) + ((3,) if pins else ())) if p.swint else ()):
         if p.rng.random() < 0.85:
             bits |= 1 << b
-    p.li(6, bits or (1 << 7))
+    p.li(6, bits or (1 << (1 if p.swint else 7)))
     p.e("    csrw    mie, x6")
+    if p.swint and p.rng.random() < 0.7:
+        # pending before the body starts (only M can set STIP and SEIP): taken as soon as the body enables them
+        p.li(6, p.rng.choice([0x20, 0x200, 0x220, 0x222, 0x22]))
+        p.e("    csrs    mip, x6")
 
 
 def emit_tvec(p: Program, csr: str, handler: str):
@@ -3089,7 +3133,7 @@ def emit_entry_preamble(p: Program):
     p.li(27, p.data_base)
     if a.priv == "msu" and not a.pmp:
         emit_msu_minimal_pmp(p)
-    if p.irq:
+    if p.irq_any:
         emit_irq_setup(p)
     if a.pmp:
         emit_pmp(p)
@@ -3125,7 +3169,7 @@ def emit_entry_preamble(p: Program):
         p.e("s_mode_entry:")
         if p.reloc:
             p.e("    la      x25, recovery_point")        # pc-relative: the one in the window
-        if p.irq and not p.body_u:
+        if p.irq_any and not p.body_u:
             p.body_sie = p.rng.random() < 0.85
             if p.body_sie:
                 p.e("    csrsi   sstatus, 2")      # SIE: delegated interrupts are taken in S
@@ -3137,7 +3181,7 @@ def emit_entry_preamble(p: Program):
             mpp = p.rng.choice([0, 1, 3])
             p.li(6, (1 << 17) | (mpp << 11))
             p.e("    csrs    mstatus, x6")        # MPRV, MPP = U, S or M (M: MPRV changes nothing)
-        if p.irq:
+        if p.irq_any:
             p.e("    csrsi   mstatus, 8")          # MIE: the body runs in M
     p.e("recovery_point:")
 
@@ -3155,6 +3199,9 @@ def emit_main_body(p: Program):
     have_f = "f" in a.isa
 
     def one_instr():
+        if p.swint and p.rng.random() < 0.08:
+            emit_swint(p)
+            return
         if getattr(a, "ooo", False) and p.rng.random() < 0.25:
             emit_ooo(p, recent)
             return
@@ -3289,7 +3336,7 @@ def build_program(args) -> Program:
         # in front only pad the section to a dword boundary (the image loader wants dword-aligned segments)
         p.probe_code = ["    .half   0x0001", "    .half   0x0001", "    .half   0x0001",
                         "    .option push", "    .option norvc", "    jalr    x0, 0(x25)", "    .option pop"]
-    if p.irq:
+    if p.irq_any:
         p.misc_data += ["    .balign 8", "msave:", "    .zero   32", "ssave:", "    .zero   32"]
     return p
 
@@ -3412,6 +3459,10 @@ def main():
     ap.add_argument("--triple", action="store_true",
                     help="a third of the instructions are groups shaped for three dispatches and commits, with the "
                          "hazards of a group of three (see emit_triple): for the three-wide core (W3f)")
+    ap.add_argument("--swint", action="store_true",
+                    help="software and supervisor-timer interrupts (QV_SWINT_EN): the body sets mip.SSIP/STIP/SEIP "
+                         "(M) or sip.SSIP (S), the handlers clear or mask them, MSI is enabled for the harness's "
+                         "--irq-mode 3; works with --sail-safe")
     ap.add_argument("--xr", action="store_true",
                     help="some instructions are late, always-taken branches with a wrong path of everything that "
                          "must never take effect (see emit_xr): for recovery at execute (O3)")

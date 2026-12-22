@@ -679,6 +679,19 @@ module lockstep_tb #(
     always @(posedge clk_b) if (!rst && b2_valid) triple_count_b = triple_count_b + 1;
     final if (B_PIPE && `QV_PIPE_COMMIT_W > 2) $display("LOCKSTEP_TRIPLES %0d", triple_count_b);
 
+    // interrupts taken by cause and destination, side A (the reference: its interrupt_taken, int_cause, interrupt_to_s),
+    // printed at the end: a run meant to exercise one kind can be told from one that never took it
+    longint intr_cause_cnt [0:31];
+    initial for (int i = 0; i < 32; i++) intr_cause_cnt[i] = 0;
+    always @(posedge clk_a)
+        if (!rst && side_a.g_core.core0.interrupt_taken)
+            intr_cause_cnt[{side_a.g_core.core0.interrupt_to_s, side_a.g_core.core0.int_cause}]
+                = intr_cause_cnt[{side_a.g_core.core0.interrupt_to_s, side_a.g_core.core0.int_cause}] + 1;
+    final if (intr_count_a != 0)
+        $display("LOCKSTEP_INTR to M [ssi %0d msi %0d sti %0d mti %0d sei %0d mei %0d] to S [ssi %0d sti %0d sei %0d]",
+                 intr_cause_cnt[1], intr_cause_cnt[3], intr_cause_cnt[5], intr_cause_cnt[7], intr_cause_cnt[9],
+                 intr_cause_cnt[11], intr_cause_cnt[17], intr_cause_cnt[21], intr_cause_cnt[25]);
+
     // synchronous traps by cause (retirements flagged rvfi_trap that are not interrupt entries), side A:
     // shown in the PASS line so a stimulus that is meant to provoke page faults or access faults can be
     // told from one that never does

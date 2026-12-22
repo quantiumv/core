@@ -171,7 +171,7 @@ module lockstep_side #(
     output logic [63:0] o_ev_a,
     output logic [63:0] o_ev_b
 );
-    logic i_mtip, i_meip, i_seip;
+    logic i_mtip, i_meip, i_seip, i_msip;
     logic icache_flush;
 
     logic [31:0] wb_fetch_addr, wb_mem_addr;
@@ -208,10 +208,11 @@ module lockstep_side #(
     // ... and so are the interrupt pins: a level this side already sees could otherwise be taken after a retirement
     // inside one of the other side's groups (one that became enabled, or was held off by a halt, at the boundary
     // before), where the other side cannot sample
-    logic        irq_mtip, irq_meip, irq_seip;
+    logic        irq_mtip, irq_meip, irq_seip, irq_msip;
     assign i_mtip = irq_mtip && (!bnd_mode_i || last_bnd_q);
     assign i_meip = irq_meip && (!bnd_mode_i || last_bnd_q);
     assign i_seip = irq_seip && (!bnd_mode_i || last_bnd_q);
+    assign i_msip = irq_msip && (!bnd_mode_i || last_bnd_q);
     logic        rvfi_frd_wvalid;
     logic [4:0]  rvfi_frd_addr;
     logic [63:0] rvfi_frd_wdata;
@@ -258,7 +259,7 @@ module lockstep_side #(
         .wb_mem_cyc_o(wb_mem_cyc), .wb_mem_stb_o(wb_mem_stb), \
         .wb_mem_ack_i(wb_mem_ack), .wb_mem_err_i(wb_mem_err), .wb_mem_lock_o(wb_mem_lock), \
         .icache_flush_o(icache_flush), \
-        .i_mtip(i_mtip), .i_meip(i_meip), .i_seip(i_seip), .i_time(time_q), \
+        .i_mtip(i_mtip), .i_meip(i_meip), .i_seip(i_seip), .i_msip(i_msip), .i_time(time_q), \
         .rvfi_valid(p_valid), .rvfi_order(p_order), .rvfi_insn(p_insn), \
         .rvfi_trap(p_trap), .rvfi_halt(p_halt), .rvfi_intr(p_intr), \
         .rvfi_mode(p_mode), .rvfi_ixl(p_ixl), \
@@ -601,7 +602,7 @@ module lockstep_side #(
         .magic_clr_we(ret_clr_we), .magic_clr_wdata(ret_clr_wdata),
         .rvfi_valid2(rvfi1_valid), .magic_clr_we2(ret_clr_we1), .magic_clr_wdata2(ret_clr_wdata1),
         .rvfi_valid3(rvfi2_valid), .magic_clr_we3(ret_clr_we2), .magic_clr_wdata3(ret_clr_wdata2),
-        .o_mtip(irq_mtip), .o_meip(irq_meip), .o_seip(irq_seip)
+        .o_mtip(irq_mtip), .o_meip(irq_meip), .o_seip(irq_seip), .o_msip(irq_msip)
     );
 
     // The Debug Module itself (its System Bus Access port is unused here) and the scripted debugger in

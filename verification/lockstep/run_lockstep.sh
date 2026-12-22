@@ -114,12 +114,12 @@ Usage: run_lockstep.sh --mode selfproof|mutant|corrupt [options]
   --pipe-dir DIR       design/pipe/ replacement for --dut pipe (default design/pipe)
   --defines "A=1 B=0"  preprocessor defines for the build, both sides (the QV_PIPE_* feature knobs, QV_FPU_EN);
                         part of the cache key
-  --mutant N           QV_MUTANT_B value, 1-18 (--mode mutant only)
+  --mutant N           QV_MUTANT_B value, 1-19 (--mode mutant only)
   --memcfg-b sram|cache|soc  side B's memory config (default sram -- also applies
                         under --mode mutant, e.g. --mutant 9 needs cache); soc (W3a) is cache
                         as design/soc.sv builds it for the pipelined core: no D$ on the bus
   --delay-max N        max bus-delay wait states (default 0 = disabled)
-  --irq-mode N          0=disabled (default), 1=MTIP only, 2=MTIP+MEIP+SEIP
+  --irq-mode N          0=disabled (default), 1=MTIP only, 2=MTIP+MEIP+SEIP, 3=and MSIP (needs QV_SWINT_EN=1)
                         (see lockstep_irq.sv) -- only matters against a
                         program that enables interrupts: repro_irq_stall.s,
                         or qvgen.py programs generated with --irq (set
@@ -194,8 +194,8 @@ case "$MODE" in
     selfproof|mutant|corrupt) ;;
     *) echo "Unknown --mode: $MODE (expected selfproof, mutant or corrupt)" >&2; exit 1 ;;
 esac
-if [ "$MODE" == "mutant" ] && { [ "$MUTANT" -lt 1 ] || [ "$MUTANT" -gt 18 ]; }; then
-    echo "ERROR: --mode mutant needs --mutant N with N in 1..17" >&2; exit 1
+if [ "$MODE" == "mutant" ] && { [ "$MUTANT" -lt 1 ] || [ "$MUTANT" -gt 19 ]; }; then
+    echo "ERROR: --mode mutant needs --mutant N with N in 1..19" >&2; exit 1
 fi
 case "$DUT" in
     ref) ;;

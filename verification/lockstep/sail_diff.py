@@ -91,6 +91,7 @@ def toolchain_build_sail_safe(seed: int, args, out_base: Path):
         [sys.executable, str(GEN_DIR / "qvgen.py"), "--isa", args.isa, "--priv", args.priv, "--sail-safe",
          "--len", str(args.len), "--seed", str(seed), "--illegal-rate", str(args.illegal_rate),
          "--misalign-rate", str(args.misalign_rate), "--badaddr-rate", "0",
+         *(["--swint"] if args.swint else []),
          "-o", str(out_base), "--build"],
         capture_output=True, text=True,
     )
@@ -452,6 +453,8 @@ def main():
                      help="the core under test: the pipelined core or the reference (built as `core`)")
     ap.add_argument("--defines", default="",
                      help="extra defines for the core build, space-separated NAME or NAME=VALUE (e.g. QV_FPU_EN=1)")
+    ap.add_argument("--swint", action="store_true",
+                    help="programs with software-set interrupts (qvgen --swint); build the core with QV_SWINT_EN=1")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
 

@@ -96,6 +96,8 @@ module rvfi_wrapper (
     // real rvfi_intr logic in core.sv would be permanently dead code from
     // this formal model's perspective.
     (* keep *) `rvformal_rand_reg i_mtip;
+    // the CLINT's msip line, free the same way (it matters only in a model built with QV_SWINT_EN=1)
+    (* keep *) `rvformal_rand_reg i_msip;
     // Same reasoning as i_mtip immediately above, applied to Milestone 4's
     // new halt/resume debug-entry inputs: left unconnected (floating to
     // core.sv's own ANSI default 1'b0), debug_halt_req_entry and
@@ -175,6 +177,7 @@ module rvfi_wrapper (
         .wb_mem_ack_i(wb_mem_ack),
         .wb_mem_err_i(wb_mem_err),
         .i_mtip(i_mtip),
+        .i_msip(i_msip),
         .i_time(i_time),
         .i_debug_halt_req(i_debug_halt_req),
         .i_debug_resume_req(i_debug_resume_req),
