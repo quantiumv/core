@@ -139,6 +139,7 @@ tb_core_m_ext_cache_tb|testbench/core_m_ext_cache_tb.sv|testbench/core_cache_har
 
 tb_core_pmp_tb|testbench/core_pmp_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
 tb_core_pmp_spec_tb|testbench/core_pmp_spec_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
+tb_core_swint_tb|testbench/core_swint_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass||-DQV_SWINT_EN=1
 # Zicntr: the counters at every privilege under the enables
 tb_core_zicntr_tb|testbench/core_zicntr_tb.sv|testbench/core_wb4_sram_harness.sv|design|ref,pipe|pass|
 
@@ -201,6 +202,7 @@ pipe_fpu_vec_tb|design/pipe/qv_fpu_vec_tb.sv||design|pipe|pass|
 pipe_fp_dec_tb|design/pipe/qv_fp_dec_tb.sv||design|pipe|pass|
 pipe_exu_fpu_tb|design/pipe/qv_exu_fpu_tb.sv||design|pipe|pass|
 pipe_commit_tb|design/pipe/qv_commit_tb.sv||design|pipe|pass|
+pipe_commit_tb_swint|design/pipe/qv_commit_tb.sv||design|pipe|pass||-Pqv_commit_tb.SWINT=1
 pipe_commit_pair_tb|design/pipe/qv_commit_pair_tb.sv||design|pipe|pass|
 pipe_dbg_tb|design/pipe/qv_dbg_tb.sv||design|pipe|pass|
 pipe_lsu_tb|design/pipe/qv_lsu_tb.sv||design|pipe|pass|

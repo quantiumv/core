@@ -258,6 +258,15 @@ pmp_spec_test:
 	riscv64-unknown-elf-objdump -d pmp_spec_test.elf
 	riscv64-unknown-elf-objcopy -O verilog -j .text -j .rodata -j .data --verilog-data-width=8 pmp_spec_test.elf pmp_spec_test.hex
 
+# The software and supervisor-timer interrupts (QV_SWINT_EN): firmware/swint_test.s checks MSI, SSI and STI, where
+#   each goes, which one is taken first, and OpenSBI's timer sequence; testbench/core_swint_tb.sv runs it on either core.
+swint_test:
+	riscv64-unknown-elf-as $(ASFLAGS) crt0.s -o crt0.o
+	riscv64-unknown-elf-as $(PRIV_ASFLAGS) swint_test.s -o swint_test.o
+	riscv64-unknown-elf-ld -T link.ld -o swint_test.elf crt0.o swint_test.o
+	riscv64-unknown-elf-objdump -d swint_test.elf
+	riscv64-unknown-elf-objcopy -O verilog -j .text -j .rodata -j .data --verilog-data-width=8 swint_test.elf swint_test.hex
+
 # Zicntr: firmware/zicntr_test.s reads cycle, time and instret at every privilege under the counter enables;
 #   testbench/core_zicntr_tb.sv runs it on either core.
 zicntr_test:
@@ -271,7 +280,7 @@ zicntr_test:
 #   .gitignore keeps out of a clone. None of the targets is a file target, so each run rebuilds every image from
 #   its current source. "all" stays crt0.hex only, for its other callers.
 regress: all csr_test m_test priv_test a_test c_test hello_c interrupt_test uart_plic_meip_test \
-         uart_plic_seip_test sv39_real_test m10_debug_test pmp_spec_test zicntr_test
+         uart_plic_seip_test sv39_real_test m10_debug_test pmp_spec_test zicntr_test swint_test
 
 # every target rewrites the shared crt0.o, so a -j build would race on it
 .NOTPARALLEL:

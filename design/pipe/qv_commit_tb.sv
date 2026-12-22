@@ -53,7 +53,7 @@
  * effect, and nothing is counted while dcsr.stopcount is set. The Debug
  * Module is told in the cycle the run's last instruction retires.
  */
-module qv_commit_tb;
+module qv_commit_tb #(parameter bit SWINT = 1'b0);   // SWINT: build qv_commit with SWINT_EN, run the sweep
     import qv_pkg::*;
 
     int   pass_count = 0;
@@ -105,7 +105,7 @@ module qv_commit_tb;
     logic [63:0]             ras_addr;
     logic [63:0]             btb_pc, btb_tgt;
 
-    qv_commit #(.RESET_PC(64'h1000)) dut (
+    qv_commit #(.RESET_PC(64'h1000), .SWINT_EN(SWINT)) dut (
         .clk(clk), .rst(rst),
         .i_head_valid(head_valid), .i_head_entry(e), .i_head_tag(tag),
         .i_head_ctrl(c), .i_lsu_res(lres), .o_commit_pop(pop),
@@ -1021,9 +1021,11 @@ module qv_commit_tb;
         mstatus_mie = 1'b1; mie = '0;
         plain_retire();
         expect_no_irq("MTI pending, MTIE clear");
-        mie = 64'hFFFF; mip = 64'h002A;               // SSIP, MSIP, STIP: no source here
-        plain_retire();
-        expect_no_irq("SSIP/MSIP/STIP pending are not sources");
+        if (!SWINT) begin                               // without SWINT_EN, SSIP, MSIP, STIP are no source
+            mie = 64'hFFFF; mip = 64'h002A;
+            plain_retire();
+            expect_no_irq("SSIP/MSIP/STIP pending are not sources");
+        end
 
         // sampled only in the cycle after a retirement: enabling it in a later cycle
         // does not take it until the next retirement has happened
@@ -1092,9 +1094,11 @@ module qv_commit_tb;
         // MEI undelegated outranks a delegated MTI: M route
         mideleg = 64'h080; mie = 64'hA80; mip = 64'hA80; go_priv(2'b00);
         expect_irq("MEI (M) beats delegated MTI", 4'd11, 1'b0, 64'h802C);
-        // MEI delegated outranks MTI: S route
+        // an interrupt that goes to M is taken before one that goes to S, whatever their order (the spec, and Sail:
+        // verification/reference/probes/irq_table.txt): MTI (M) before a delegated MEI. (csr_file keeps mideleg to
+        // SSI, STI and SEI since errata E11, so the core never sees MEI delegated; the rule is the same for SEI.)
         mideleg = 64'h800; mie = 64'hA80; mip = 64'hA80; go_priv(2'b00);
-        expect_irq("delegated MEI beats MTI", 4'd11, 1'b1, {stvec[63:2], 2'b00});
+        expect_irq("MTI (to M) before a delegated MEI", 4'd7, 1'b0, 64'h801C);
         // MEI masked: the route belongs to the MTI that is taken instead
         mideleg = 64'h800; mie = 64'h280; mip = 64'hA80; go_priv(2'b00);
         expect_irq("MTI taken while MEI is masked: its own (M) route", 4'd7, 1'b0, 64'h801C);
@@ -1951,6 +1955,81 @@ module qv_commit_tb;
         pb_act = 1'b0;
         retire();
 
+        if (SWINT) begin : swint_sweep
+            /*
+             * The interrupt choice with MSI, SSI and STI (SWINT_EN), every case: each set of the six standard sources
+             * enabled in mie with all six pending in mip, then the other way round, each delegation of SSI, STI and SEI (the bits mideleg keeps), each privilege
+             * (the reserved 2'b10 too: it takes no delegated interrupt, the cores' own rule) and each MIE/SIE. The expected one comes from this model, written from the
+             * spec and Sail (verification/reference/probes/irq_table.txt), not from the RTL: an interrupt is enabled
+             * if it goes to S (delegated) and the hart is below S, or in S with SIE; or if it goes to M and the hart
+             * is below M, or in M with MIE. The first of MEI, MSI, MTI, SEI, SSI, STI that goes to M is taken; if
+             * none does, the first that goes to S.
+             */
+            int order [6] = '{11, 3, 7, 9, 1, 5};
+            int nerr = 0, ncase = 0, ntaken = 0;
+            mtvec = 64'h0000_0000_0000_8000;
+            stvec = 64'h0000_0000_0000_9000;
+            for (int sm = 0; sm < 2; sm++)
+            for (int pr = 0; pr < 4; pr++)
+                for (int st = 0; st < 4; st++)
+                    for (int dl = 0; dl < 8; dl++)
+                        for (int pd = 0; pd < 64; pd++) begin
+                            logic [63:0] pend, deleg;
+                            int got_m, got_s, exp_cause;
+                            logic exp_to_s;
+                            pend = '0;
+                            for (int k = 0; k < 6; k++) if (pd[k]) pend[order[k]] = 1'b1;
+                            deleg = {54'b0, dl[2], 3'b0, dl[1], 3'b0, dl[0], 1'b0};    // bits 9, 5, 1
+                            got_m = -1; got_s = -1;
+                            for (int k = 0; k < 6; k++) begin
+                                int b;
+                                logic to_s, en;
+                                b = order[k];
+                                if (!pend[b]) continue;
+                                to_s = deleg[b];
+                                // the reserved privilege 2'b10 takes no delegated interrupt: both cores' rule, copied
+                                // from the reference's ternary (it is neither U nor S there)
+                                en = to_s ? ((pr == 0) ? 1'b1 : (pr == 1) ? st[1] : 1'b0)
+                                          : ((pr != 3) ? 1'b1 : st[0]);
+                                if (!en) continue;
+                                if (!to_s && got_m < 0) got_m = b;
+                                if (to_s && got_s < 0)  got_s = b;
+                            end
+                            exp_cause = (got_m >= 0) ? got_m : got_s;
+                            exp_to_s  = (got_m < 0) && (got_s >= 0);
+                            mip = '0; mie = '0; mideleg = '0;
+                            go_priv(2'(pr));
+                            // first pass: every source pending in mip, the set under test enabled in mie (an
+                            // interrupt that ignored mie would show); second: the other way round (one that read the
+                            // wrong mip bit would)
+                            mie = sm ? 64'hAAA : pend; mideleg = deleg; mstatus_mie = st[0]; mstatus_sie = st[1];
+                            mip = sm ? pend : 64'hAAA;
+                            plain_retire();
+                            set_entry(arch_pc, 32'h13, 2, 1'b1, 64'd9);
+                            #1;
+                            ncase++;
+                            if (exp_cause < 0) begin
+                                if (irq_taken) begin
+                                    nerr++;
+                                    if (nerr <= 10) $display("FAIL: swint sweep priv %0d MIE %0d SIE %0d mideleg %h pending %h: took cause %0d, expected none",
+                                                             pr, st[0], st[1], deleg, pend, trap_cause[3:0]);
+                                end
+                            end else begin
+                                ntaken++;
+                                if (!irq_taken || trap_cause != {1'b1, 59'b0, 4'(exp_cause)} || trap_to_s != exp_to_s
+                                    || redirect_pc != (exp_to_s ? {stvec[63:2], 2'b00} : {mtvec[63:2], 2'b00})) begin
+                                    nerr++;
+                                    if (nerr <= 10) $display("FAIL: swint sweep priv %0d MIE %0d SIE %0d mideleg %h pending %h: took %0d (cause %h to_s %0d), expected %0d to_s %0d",
+                                                             pr, st[0], st[1], deleg, pend, irq_taken, trap_cause, trap_to_s, exp_cause, exp_to_s);
+                                end
+                            end
+                            mip = '0;
+                            retire();
+                        end
+            check($sformatf("swint sweep: %0d cases (%0d taken), every one as the model says", ncase, ntaken), 64'(nerr), 64'd0);
+            mip = '0; mie = '0; mideleg = '0; mstatus_mie = 1'b0; mstatus_sie = 1'b0;
+        end
+
         $display("");
         $display("qv_commit_tb: %0d passed, %0d failed", pass_count, fail_count);
         if (fail_count > 0) $display("qv_commit_tb: FAILURES PRESENT");
@@ -1958,7 +2037,7 @@ module qv_commit_tb;
     end
 
     initial begin
-        #100000;
+        #(SWINT ? 4000000 : 100000);
         $display("TIMEOUT: qv_commit_tb");
         $finish;
     end
