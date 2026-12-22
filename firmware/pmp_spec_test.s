@@ -10,6 +10,8 @@
  *   E9  menvcfg/senvcfg keep FIOM (bit 0) only, each on its own; S mode reads and writes senvcfg
  *   E10 a CSR that does not exist is illegal (mtval the instruction), rd = rs1 = x0 too, in M and S;
  *       mcountinhibit and mconfigptr exist and read 0
+ *   E11 mideleg, mie, mip and sip keep only Sail's writable bits; csrs on mip writes back the software SEIP, not
+ *       the line's
  * Each check stores (actual, expected) at RES + 8 + 16 * i; RES itself gets the number of checks at the end.
  * testbench/core_pmp_spec_tb.sv compares the pairs and the count. The testbench drives i_mtip while the word
  * at MAGIC is 1 and i_seip while it is 2.
@@ -360,6 +362,45 @@ main:
     RUN_S   s_absent
     ld      a2, 0(t5)
     CHECK   a2, a3              # 54: stimecmp (Sstc) is illegal from S
+
+    # ---------------- E11: the interrupt CSRs' writable bits (Sail's, probes/irq_table.txt) ----------------
+    csrw    mie, x0
+    li      a0, -1
+    csrw    mideleg, a0
+    csrr    a2, mideleg
+    li      a3, 0x222
+    CHECK   a2, a3              # 55: only SSI, STI and SEI can be delegated
+    csrw    mie, a0
+    csrr    a2, mie
+    li      a3, 0xAAA
+    CHECK   a2, a3              # 56: mie keeps the six standard enables
+    csrw    mie, x0
+    csrw    mip, a0
+    csrr    a2, mip
+    li      a3, 0x222
+    CHECK   a2, a3              # 57: M sets the three supervisor pending bits, SEIP included
+    csrw    sip, x0
+    csrr    a2, mip
+    li      a3, 0x220
+    CHECK   a2, a3              # 58: sip clears SSIP only, never STIP
+    csrw    mip, x0
+    li      t6, MAGIC
+    li      a1, 2
+    sd      a1, 0(t6)           # the testbench raises i_seip
+    ld      a1, 0(t6)           # (waits for the store: a store buffer holds it past its retirement)
+    csrr    a2, mip
+    li      a3, 0x200
+    CHECK   a2, a3              # 59: mip.SEIP reads the line
+    li      a1, 0x20
+    csrs    mip, a1             # a read-modify-write while the line is high
+    sd      x0, 0(t6)           # the testbench drops it
+    ld      a2, 0(t6)
+    csrr    a2, mip
+    CHECK   a2, a1              # 60: the write kept the software SEIP at 0, not the line's 1
+    csrw    mip, x0
+    csrw    mideleg, x0
+    csrr    a2, mip
+    CHECK   a2, x0              # 61: clean
 
     # ---------------- the end ----------------
     li      a0, RES + 8

@@ -51,7 +51,7 @@
  * (128 -- same numeric value as mie's MTIE bit, different CSR, no
  * relation), mstatus.MPP = bits[12:11] (2048 = S), mstatus.SIE = bit 1 (2).
  *
- * Case 5's own mtval_q check and Case 7 (mideleg[7]=1 delegation) both
+ * Case 5's own mtval_q check and Case 7 (delegation: mideleg[9] since errata E11) both
  * close a real, review-confirmed gap: nothing originally exercised
  * either i_trap_val's mux-to-0-on-a-pure-interrupt (core.sv's resolved
  * "trap_val for a pure interrupt" design decision) or mti_to_s/
@@ -262,11 +262,12 @@ module core_interrupt_tb;
     end
 
     /* ----------------------------------------------------------------- *
-     * Case 7: interrupt taken from S-mode with mideleg[7]=1 (delegated),
+     * Case 7: interrupt taken from S-mode with mideleg[9]=1 (delegated),
      * mstatus.SIE=1 -- routes to S (scause/sepc, not mcause/mepc;
      * current_priv stays/becomes S), exercising interrupt_to_s's =1
-     * branch and mti_enabled's mti_to_s-delegated arm for the first time
-     * anywhere in this milestone. mstatus's S-side fields (SIE/SPIE/SPP)
+     * branch. (It delegated the machine timer before errata E11 made
+     * that impossible: only SSI, STI and SEI can be delegated; the SEI
+     * line takes its place, raised at the same point.) mstatus's S-side fields (SIE/SPIE/SPP)
      * are untouched by MRET (confirmed by csr_file.sv's own mstatus_q
      * writer), so SIE must be armed BEFORE the MRET that enters S-mode,
      * in the same write as MPP=S (a plain CSR write fully replaces every
@@ -274,7 +275,7 @@ module core_interrupt_tb;
      * priv_test.s already established for this exact field).
      * ----------------------------------------------------------------- */
     logic i_mtip_smode_deleg = 1'b0;
-    core_wb4_sram_harness #(.NUM_WORDS(64)) dut_smode_deleg (.clk(clk), .rst(rst), .i_mtip(i_mtip_smode_deleg));
+    core_wb4_sram_harness #(.NUM_WORDS(64)) dut_smode_deleg (.clk(clk), .rst(rst), .i_seip(i_mtip_smode_deleg));
     // Keyed on the S-mode handler's own marker write (pc==0xC8), not its
     // trailing ebreak -- see Case 6's own comment below for why.
     logic smode_deleg_halted = 1'b0;
@@ -567,18 +568,18 @@ module core_interrupt_tb;
         dut_smode.sram0.memory[17] = {32'h0,
                                         {11'b0, 1'b1, 13'b0, `OPC_SYSTEM}};                            // ebreak (0x88)
 
-        /* ---- Case 7: S-mode routing with mideleg[7]=1 (delegated) ----
-         * Same MPP=S technique as Case 5, plus: mideleg bit 7 set (delegate
-         * MTI), stvec armed (the redirect target once delegated), and
+        /* ---- Case 7: S-mode routing with mideleg[9]=1 (delegated) ----
+         * Same MPP=S technique as Case 5, plus: mideleg bit 9 set (delegate
+         * SEI), stvec armed (the redirect target once delegated), and
          * mstatus's write combines MPP=S (2048) with SIE=1 (2) in the SAME
          * write, since MRET leaves S-side fields untouched -- SIE must
          * already be set before MRET enters S-mode, not after. */
         dut_smode_deleg.sram0.memory[0] = {encode_csr(`CSR_MTVEC, 5'd28, `FUNCT3_CSRRW, 5'd0, `OPC_SYSTEM),
                                              encode_i(32'sd128, 5'd0, 3'b000, 5'd28, `OPC_OP_IMM)};
         dut_smode_deleg.sram0.memory[1] = {encode_csr(`CSR_MIE, 5'd28, `FUNCT3_CSRRW, 5'd0, `OPC_SYSTEM),
-                                             encode_i(32'sd128, 5'd0, 3'b000, 5'd28, `OPC_OP_IMM)};
-        dut_smode_deleg.sram0.memory[2] = {encode_csr(`CSR_MIDELEG, 5'd28, `FUNCT3_CSRRW, 5'd0, `OPC_SYSTEM), // mideleg[7]=1
-                                             encode_i(32'sd128, 5'd0, 3'b000, 5'd28, `OPC_OP_IMM)};
+                                             encode_i(32'sd512, 5'd0, 3'b000, 5'd28, `OPC_OP_IMM)};
+        dut_smode_deleg.sram0.memory[2] = {encode_csr(`CSR_MIDELEG, 5'd28, `FUNCT3_CSRRW, 5'd0, `OPC_SYSTEM), // mideleg[9]=1, mie.SEIE=1
+                                             encode_i(32'sd512, 5'd0, 3'b000, 5'd28, `OPC_OP_IMM)};
         dut_smode_deleg.sram0.memory[3] = {encode_csr(`CSR_STVEC, 5'd28, `FUNCT3_CSRRW, 5'd0, `OPC_SYSTEM),   // stvec=0xC0
                                              encode_i(32'sd192, 5'd0, 3'b000, 5'd28, `OPC_OP_IMM)};
         dut_smode_deleg.sram0.memory[4] = {encode_shift64(6'b000000, 6'd11, 5'd28, 3'b001, 5'd28, `OPC_OP_IMM), // slli x28,x28,11 -> 2048
@@ -742,11 +743,11 @@ module core_interrupt_tb;
         check("case5: current_priv == M", {62'b0, dut_smode.core0.current_priv}, 64'(2'b11));
         check("case5: EBREAK trap fired", {63'b0, smode_halted}, 64'd1);
 
-        /* ---- Case 7 checks (S-mode routing, mideleg[7]=1, delegated) ---- */
+        /* ---- Case 7 checks (S-mode routing, mideleg[9]=1, delegated) ---- */
         check("case7: S-mode marker genuinely ran (x5==555)", dut_smode_deleg.core0.regfile0.gp_registers[5], 64'd555);
         check("case7: poison never ran (x2==0)", dut_smode_deleg.core0.regfile0.gp_registers[2], 64'd0);
-        check("case7: scause == standard machine-timer-interrupt encoding (routed to S, not M)",
-              smode_deleg_x13_snap, 64'h8000_0000_0000_0007);
+        check("case7: scause == supervisor external interrupt (routed to S, not M)",
+              smode_deleg_x13_snap, 64'h8000_0000_0000_0009);
         check("case7: sepc == the S-mode marker's own resume address (0x40)",
               smode_deleg_x14_snap, 64'h40);
         check("case7: mcause_q untouched (never routed to M)", smode_deleg_mcauseq_snap, 64'd0);

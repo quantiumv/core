@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 /* ------------------------------------------------------------------------- */
 /*
- * core_pmp_spec_tb -- errata E4-E10 on the running core (either build), through firmware/pmp_spec_test.s (see its
+ * core_pmp_spec_tb -- errata E4-E11 on the running core (either build), through firmware/pmp_spec_test.s (see its
  * header for what each group checks). The program stores (actual, expected) pairs at RES + 8 + 16 * i and their
  * number at RES; this bench compares them. It drives i_mtip while the word at MAGIC is 1 and i_seip while it is
  * 2 (the program's two vectored-interrupt checks).
@@ -14,7 +14,7 @@ module core_pmp_spec_tb;
     always #5 clk = ~clk;
     logic rst = 1;
 
-    localparam int RES = 32'h6000, MAGIC = 32'h6F80, N_CHECKS = 54;
+    localparam int RES = 32'h6000, MAGIC = 32'h6F80, N_CHECKS = 61;
     // the check names, in the program's order
     function automatic string name_of(input int i);
         case (i)
@@ -72,6 +72,13 @@ module core_pmp_spec_tb;
             51: return "E10 mconfigptr: no trap";
             52: return "E10 mconfigptr reads 0";
             53: return "E10 stimecmp illegal from S";
+            54: return "E11 mideleg keeps 0x222";
+            55: return "E11 mie keeps 0xAAA";
+            56: return "E11 mip keeps 0x222";
+            57: return "E11 sip clears SSIP only";
+            58: return "E11 mip.SEIP reads the line";
+            59: return "E11 csrs on mip keeps the software SEIP";
+            60: return "E11 clean";
             default: return "?";
         endcase
     endfunction

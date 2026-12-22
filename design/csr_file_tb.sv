@@ -42,6 +42,7 @@ module csr_file_tb #(
     logic [1:0]                    current_priv;
     logic                          mtip;
     logic                          meip, seip;  // PMP+PLIC plan Milestone 3
+    logic [(`WORD_SIZE - 1):0]     rmw_fix_w;   // errata E11
     logic                          trap_taken;
     logic [(`WORD_SIZE - 1):0]     trap_cause;
     logic [(`WORD_SIZE - 1):0]     trap_val;
@@ -134,7 +135,8 @@ module csr_file_tb #(
         .o_mstatus_mxr(mstatus_mxr_w),
         .o_mstatus_tvm(mstatus_tvm_w),
         .o_mcounteren(mcounteren_w),
-        .o_scounteren(scounteren_w)
+        .o_scounteren(scounteren_w),
+        .o_csr_rmw_fix(rmw_fix_w)
     );
 
     /* Local mirrors of csr_file.sv's address map -- this testbench drives
@@ -478,19 +480,18 @@ module csr_file_tb #(
          * (1,5) should clear; everything else stays 1.
          */
         write_csr(CSR_ADDR_MIDELEG, (`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5));
-        check("o_mideleg output matches mideleg_q after write",
+        check("o_mideleg output matches mideleg_q after write (1 and 5 are delegable)",
               mideleg_w, (`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5));
         write_csr(CSR_ADDR_MIE, {`WORD_SIZE{1'b1}});
-        check("o_mie output matches mie_q after write", mie_w, {`WORD_SIZE{1'b1}});
+        check("o_mie output: mie keeps only the six standard enables (errata E11)", mie_w, `WORD_SIZE'hAAA);
         read_csr(CSR_ADDR_SIE, rdata);
         check("sie read: masked by mideleg, shows only delegated bits", rdata,
-              {`WORD_SIZE{1'b1}} & ((`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5)));
+              (`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5));
         write_csr(CSR_ADDR_SIE, `WORD_SIZE'(0));
         read_csr(CSR_ADDR_MIE, rdata);
         check("sie write to 0: only mideleg-delegated bits (1,5) cleared in mie, rest stay 1",
-              rdata, {`WORD_SIZE{1'b1}} & ~((`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5)));
-        check("o_mie output matches mie_q after sie-masked write", mie_w,
-              {`WORD_SIZE{1'b1}} & ~((`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5)));
+              rdata, `WORD_SIZE'hA88);
+        check("o_mie output matches mie_q after sie-masked write", mie_w, `WORD_SIZE'hA88);
         /* sip: identical shape, spot-checked once (mip/mie share the same masked-write logic).
          * Bits 7/9/11 (MTIP/SEIP/MEIP) are excluded from the expected pattern:
          * write-masking means these bits never stick from a software write to
@@ -501,9 +502,8 @@ module csr_file_tb #(
         write_csr(CSR_ADDR_MIP, {`WORD_SIZE{1'b1}});
         write_csr(CSR_ADDR_SIP, `WORD_SIZE'(0));
         read_csr(CSR_ADDR_MIP, rdata);
-        check("sip write to 0: only mideleg-delegated bits cleared in mip, rest stay 1 (bits 7/9/11 excluded -- see comment)",
-              rdata, ({`WORD_SIZE{1'b1}} & ~((`WORD_SIZE'(1) << 1) | (`WORD_SIZE'(1) << 5)))
-                     & ~((`WORD_SIZE'(1) << 7) | (`WORD_SIZE'(1) << 9) | (`WORD_SIZE'(1) << 11)));
+        check("sip write to 0: only SSIP (delegated) clears; STIP and SEIP stay (errata E11)",
+              rdata, `WORD_SIZE'h220);
         write_csr(CSR_ADDR_MIDELEG, `WORD_SIZE'(0));  // clean up for later sections
 
         /*
@@ -705,16 +705,18 @@ module csr_file_tb #(
         check("sip bit 7 stays 0 when mideleg bit 7 is 0, even though i_mtip=1",
               `WORD_SIZE'(rdata[7]), `WORD_SIZE'(0));
 
-        /* Delegate bit 7 to S via mideleg -- sip's view must now show it,
-         * still with no clock edge since i_mtip last changed. */
+        /* errata E11: MTI cannot be delegated, so a write of bit 7 to mideleg does not stick and sip never
+         * shows MTIP. */
         write_csr(CSR_ADDR_MIDELEG, `WORD_SIZE'(1) << 7);
+        read_csr(CSR_ADDR_MIDELEG, rdata);
+        check("mideleg bit 7 does not stick (errata E11)", rdata, `WORD_SIZE'(0));
         read_csr(CSR_ADDR_SIP, rdata);
-        check("sip bit 7 shows through once mideleg delegates it, i_mtip=1",
-              `WORD_SIZE'(rdata[7]), `WORD_SIZE'(1));
+        check("sip bit 7 stays 0 with i_mtip=1 (MTI cannot be delegated)",
+              `WORD_SIZE'(rdata[7]), `WORD_SIZE'(0));
 
         mtip = 0;  // live change again, still no clock edge
         read_csr(CSR_ADDR_SIP, rdata);
-        check("sip bit 7 drops to 0 live when i_mtip drops, mideleg still delegating",
+        check("sip bit 7 still 0 when i_mtip drops",
               `WORD_SIZE'(rdata[7]), `WORD_SIZE'(0));
 
         write_csr(CSR_ADDR_MIDELEG, `WORD_SIZE'(0));  // clean up
@@ -761,8 +763,8 @@ module csr_file_tb #(
         // storage on every read path regardless of what's actually
         // masked), making this hierarchical peek the ONLY place such a
         // bug could ever be caught.
-        check("direct mip write-arm ALSO masks bit 9 (SEIP) out of mip_q storage",
-              dut.mip_q[9], 1'b0);
+        check("direct mip write-arm keeps bit 9 (SEIP), the software bit (errata E11)",
+              dut.mip_q[9], 1'b1);
         check("direct mip write-arm ALSO masks bit 11 (MEIP) out of mip_q storage",
               dut.mip_q[11], 1'b0);
 
@@ -771,7 +773,7 @@ module csr_file_tb #(
         write_csr(CSR_ADDR_SIP, {`WORD_SIZE{1'b1}});
         check("sip-derived write-arm masks bit 7 out of mip_q storage itself",
               dut.mip_q[7], 1'b0);
-        check("sip-derived write-arm ALSO masks bit 9 (SEIP) out of mip_q storage",
+        check("sip-derived write-arm leaves bit 9 (SEIP) alone",
               dut.mip_q[9], 1'b0);
         check("sip-derived write-arm ALSO masks bit 11 (MEIP) out of mip_q storage",
               dut.mip_q[11], 1'b0);
@@ -1150,12 +1152,44 @@ module csr_file_tb #(
         meip = 0; seip = 0;
         write_csr(CSR_ADDR_MIDELEG, `WORD_SIZE'(0));  // clean up
 
-        /* A direct all-1s software write to mip must not make bits 9/11
-         * stick -- same live-override reasoning as bit 7's own section 19. */
+        /* A direct all-1s software write to mip: MEIP (11) does not stick; SEIP (9) does, as its software bit
+         * (errata E11). */
         write_csr(CSR_ADDR_MIP, {`WORD_SIZE{1'b1}});
         read_csr(CSR_ADDR_MIP, rdata);
-        check("mip all-1s software write: bits 9/11 read back as i_seip/i_meip (0), not 1",
-              `WORD_SIZE'({rdata[11], rdata[9]}), `WORD_SIZE'(0));
+        check("mip all-1s software write: reads exactly the three supervisor bits (errata E11)", rdata, `WORD_SIZE'h222);
+        write_csr(CSR_ADDR_MIP, `WORD_SIZE'(0));  // clean up
+
+        /*
+         * Errata E11: the interrupt CSRs' writable bits are Sail's (verification/reference/probes/irq_table.txt),
+         * and csrrs/csrrc on mip modify the software SEIP, not the OR with i_seip that a read returns.
+         */
+        write_csr(CSR_ADDR_MIDELEG, {`WORD_SIZE{1'b1}});
+        read_csr(CSR_ADDR_MIDELEG, rdata);   check("E11: mideleg keeps 0x222", rdata, `WORD_SIZE'h222);
+        write_csr(CSR_ADDR_MIE, `WORD_SIZE'(0));
+        write_csr(CSR_ADDR_SIE, {`WORD_SIZE{1'b1}});
+        read_csr(CSR_ADDR_MIE, rdata);       check("E11: sie writes only the delegated enables", rdata, `WORD_SIZE'h222);
+        write_csr(CSR_ADDR_MIP, `WORD_SIZE'(0));
+        write_csr(CSR_ADDR_SIP, {`WORD_SIZE{1'b1}});
+        read_csr(CSR_ADDR_MIP, rdata);       check("E11: sip writes SSIP only", rdata, `WORD_SIZE'h002);
+        write_csr(CSR_ADDR_MIP, `WORD_SIZE'h020);
+        write_csr(CSR_ADDR_SIP, `WORD_SIZE'(0));
+        read_csr(CSR_ADDR_MIP, rdata);       check("E11: S cannot clear STIP through sip", rdata, `WORD_SIZE'h020);
+        write_csr(CSR_ADDR_MIDELEG, `WORD_SIZE'(0));
+        write_csr(CSR_ADDR_MIP, `WORD_SIZE'(0));
+        write_csr(CSR_ADDR_SIP, {`WORD_SIZE{1'b1}});
+        read_csr(CSR_ADDR_MIP, rdata);       check("E11: sip writes nothing with SSI not delegated", rdata, `WORD_SIZE'(0));
+        // SEIP: the read ORs i_seip in; the fix to modify is set exactly when the line is high and the software bit low,
+        // and only for mip
+        seip = 1;
+        write_csr(CSR_ADDR_MIP, `WORD_SIZE'(0));
+        read_csr(CSR_ADDR_MIP, rdata);       check("E11: mip.SEIP reads the line", `WORD_SIZE'(rdata[9]), `WORD_SIZE'(1));
+        check("E11: rmw fix clears the line's SEIP", rmw_fix_w, `WORD_SIZE'(1) << 9);
+        read_csr(CSR_ADDR_SIP, rdata);       check("E11: no rmw fix for sip", rmw_fix_w, `WORD_SIZE'(0));
+        write_csr(CSR_ADDR_MIP, `WORD_SIZE'h200);
+        read_csr(CSR_ADDR_MIP, rdata);       check("E11: no rmw fix with the software SEIP set", rmw_fix_w, `WORD_SIZE'(0));
+        seip = 0;
+        read_csr(CSR_ADDR_MIP, rdata);       check("E11: the software SEIP alone reads 1", rdata, `WORD_SIZE'h200);
+        check("E11: no rmw fix with the line low", rmw_fix_w, `WORD_SIZE'(0));
         write_csr(CSR_ADDR_MIP, `WORD_SIZE'(0));  // clean up
 
         /*

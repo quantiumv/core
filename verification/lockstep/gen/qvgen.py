@@ -2970,7 +2970,8 @@ def emit_trap_delegation(p: Program):
     p.e("    csrw    medeleg, x6")
     mideleg = 0 if p.tsr else 0x222   # STIP|SEIP|SSIP delegated
     if p.irq and not p.tsr:
-        # the injected sources: SEI (bit 9) is in 0x222 already; MTI (7) and MEI (11) can go to S too
+        # SEI (bit 9) is in 0x222 already; writes of MTI (7) and MEI (11) do not stick (errata E11: only SSI, STI
+        # and SEI can be delegated), which both cores must agree on
         if p.rng.random() < 0.4:
             mideleg |= 1 << 7
         if p.rng.random() < 0.3:
