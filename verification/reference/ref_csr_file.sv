@@ -259,7 +259,10 @@ module ref_csr_file #(
     output logic [4:0]                    o_fflags,
     // Zicntr: the counter enables (CY, TM, IR), for decode's rule on who may read cycle, time and instret
     output logic [2:0]                    o_mcounteren,
-    output logic [2:0]                    o_scounteren
+    output logic [2:0]                    o_scounteren,
+    // errata E11: what csrrs/csrrc on mip must change instead of the value read: mip.SEIP reads as the software bit OR
+    // i_seip, but only the software bit is written back. XOR it into the value read to get the value to modify.
+    output logic [(`WORD_SIZE - 1):0]     o_csr_rmw_fix
 `ifdef RISCV_FORMAL
     /*
      * mcause/scause: no real core.sv control logic needs these today (unlike
@@ -575,12 +578,21 @@ module ref_csr_file #(
         if (i_rst) medeleg_q <= '0;
         else if (i_csr_we && (i_csr_addr == CSR_ADDR_MEDELEG)) medeleg_q <= i_csr_wdata;
     end
+    /*
+     * errata E11: the writable bits of the interrupt CSRs, as Sail has them (probes/irq_table.txt). Only the
+     * supervisor interrupts (SSI 1, STI 5, SEI 9) can be delegated; mie holds the six standard enables; M software
+     * may set the three supervisor pending bits (SEIP included: it reads ORed with i_seip); S, through sip, only
+     * SSIP, and only while SSI is delegated. These used to keep every bit written, so the machine interrupts could
+     * be delegated and S could clear STIP.
+     */
+    localparam logic [(`WORD_SIZE - 1):0] MIDELEG_W = `WORD_SIZE'h222;
+    localparam logic [(`WORD_SIZE - 1):0] MIE_W     = `WORD_SIZE'hAAA;
+    localparam logic [(`WORD_SIZE - 1):0] MIP_W     = `WORD_SIZE'h222;
+    localparam logic [(`WORD_SIZE - 1):0] SIP_W     = `WORD_SIZE'h002;
+
     always_ff @(posedge i_clk) begin
-        /* mideleg: real storage, inert -- no interrupt source exists yet
-         * to delegate, but a future interrupt milestone shouldn't need
-         * to re-touch this module's basic structure to add it. */
         if (i_rst) mideleg_q <= '0;
-        else if (i_csr_we && (i_csr_addr == CSR_ADDR_MIDELEG)) mideleg_q <= i_csr_wdata;
+        else if (i_csr_we && (i_csr_addr == CSR_ADDR_MIDELEG)) mideleg_q <= i_csr_wdata & MIDELEG_W;
     end
 
     /*
@@ -588,8 +600,8 @@ module ref_csr_file #(
      * sie/sip addresses masked by mideleg_q -- per spec, sie/sip are
      * masked VIEWS of mie/mip (only the interrupt causes delegated to
      * S via mideleg are visible/writable through sie/sip), not
-     * independent storage. Both real storage, both inert -- no
-     * interrupt source exists yet to ever set a bit here itself.
+     * independent storage. mip_q holds the software-written pending
+     * bits; the platform's lines are ORed in by mip_effective, below.
      */
     logic [(`WORD_SIZE - 1):0] mie_q, mip_q;
 
@@ -597,18 +609,19 @@ module ref_csr_file #(
         if (i_rst) begin
             mie_q <= '0;
         end else if (i_csr_we && (i_csr_addr == CSR_ADDR_MIE)) begin
-            mie_q <= i_csr_wdata;
+            mie_q <= i_csr_wdata & MIE_W;
         end else if (i_csr_we && (i_csr_addr == CSR_ADDR_SIE)) begin
             mie_q <= (mie_q & ~mideleg_q) | (i_csr_wdata & mideleg_q);
         end
     end
+    wire [(`WORD_SIZE - 1):0] sip_w = SIP_W & mideleg_q;
     always_ff @(posedge i_clk) begin
         if (i_rst) begin
             mip_q <= '0;
         end else if (i_csr_we && (i_csr_addr == CSR_ADDR_MIP)) begin
-            mip_q <= i_csr_wdata & ~64'hA80;
+            mip_q <= i_csr_wdata & MIP_W;
         end else if (i_csr_we && (i_csr_addr == CSR_ADDR_SIP)) begin
-            mip_q <= ((mip_q & ~mideleg_q) | (i_csr_wdata & mideleg_q)) & ~64'hA80;
+            mip_q <= (mip_q & ~sip_w) | (i_csr_wdata & sip_w);
         end
     end
 
@@ -1150,13 +1163,14 @@ module ref_csr_file #(
     wire [7:0] pmp3cfg_val = {pmp3cfg_l_q, 2'b0, pmp3cfg_a_q, pmp3cfg_x_q, pmp3cfg_w_q, pmp3cfg_r_q};
     wire [(`WORD_SIZE - 1):0] pmpcfg0_val = {32'b0, pmp3cfg_val, pmp2cfg_val, pmp1cfg_val, pmp0cfg_val};
 
-    /* mip_effective: MTIP (bit 7), SEIP (bit 9), and MEIP (bit 11) are
-     * live combinational functions of i_mtip/i_seip/i_meip, not stored
-     * state like every other mip bit. Every mip/sip read arm and o_mip
-     * below must go through this wire -- raw mip_q must never leak into
-     * a read path again. */
+    /* mip_effective: MTIP (bit 7) and MEIP (bit 11) are the platform's
+     * lines i_mtip/i_meip; SEIP (bit 9) is the software bit ORed with
+     * i_seip (errata E11); SSIP and STIP are the software bits. Every
+     * mip/sip read arm and o_mip below must go through this wire. */
     wire [(`WORD_SIZE - 1):0] mip_effective =
-        {mip_q[63:12], i_meip, mip_q[10], i_seip, mip_q[8], i_mtip, mip_q[6:0]};
+        mip_q | (`WORD_SIZE'(i_meip) << 11) | (`WORD_SIZE'(i_seip) << 9) | (`WORD_SIZE'(i_mtip) << 7);
+    // csrrs/csrrc on mip modify the software SEIP, not the OR that was read (errata E11)
+    assign o_csr_rmw_fix = (i_csr_addr == CSR_ADDR_MIP && i_seip && !mip_q[9]) ? (`WORD_SIZE'(1) << 9) : '0;
 
     /* Control-plane outputs -- see the port-list comment above for why these exist. */
     assign o_mtvec       = mtvec_q;

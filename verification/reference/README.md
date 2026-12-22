@@ -255,6 +255,24 @@ it is cited with its directory.
   2, not 3 (the ranking since E2). Tests: `qv_decode_tb` (every address at
   every privilege, read and write, against Sail's table),
   `core_pmp_spec_tb` checks 45-54, `core_debug_csr_violation_tb`.
+- **E11 (2026-12-22, found planning the interrupts Linux needs; fixed in
+  `design/csr_file.sv`, so `ref_csr_file.sv`, with the read-modify-write
+  path in `design/pipe/qv_commit.sv` and `ref_core.sv`).** The interrupt
+  CSRs kept every bit written. So `mideleg` could delegate the machine
+  interrupts, `mie` and `mip` held bits that mean nothing, M software
+  could not set `mip.SEIP`, and S software could clear or set `STIP`
+  through `sip`, breaking the contract with OpenSBI, which owns `STIP`.
+  They now keep Sail's bits (`probes/irq_table.txt`, made by
+  `probes/irq_probe.py`): `mideleg` 0x222 (SSI, STI, SEI), `mie` 0xAAA,
+  `mip` 0x222 from M, `sip` only SSIP, and only while SSI is delegated.
+  `mip.SEIP` reads as the software bit ORed with the external line, and
+  `csrrs`/`csrrc` on `mip` write back the software bit, not that OR, as
+  the privileged spec requires (`csr_file`'s `o_csr_rmw_fix`): otherwise
+  clearing `STIP` while the line is high would latch a `SEIP` nobody
+  wrote. Sail has no external line, so that part rests on the directed
+  tests. Tests: `csr_file_tb`, `core_pmp_spec_tb` checks 55-61,
+  `core_interrupt_tb` case 7 (it delegated the machine timer; it now
+  delegates SEI).
 
 ## Feature additions
 

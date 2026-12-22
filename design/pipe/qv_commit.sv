@@ -164,6 +164,7 @@ module qv_commit #(
     // csr_file0
     output logic [11:0]                      o_csr_addr,
     input  logic [63:0]                      i_csr_rdata,
+    input  logic [63:0]                      i_csr_rmw_fix = 64'b0,   // errata E11: csr_file's o_csr_rmw_fix
     output logic                             o_csr_we,
     output logic [63:0]                      o_csr_wdata,
     output logic                             o_instr_retired,
@@ -458,10 +459,11 @@ module qv_commit #(
 
     // ---------------- CSR read-modify-write ----------------
     wire [63:0] csr_src = i_head_entry.value;
+    wire [63:0] csr_old = i_csr_rdata ^ i_csr_rmw_fix;      // errata E11: mip.SEIP is modified as its software bit
     always_comb begin
         case (i_head_ctrl.csr_op)
-            QV_CSR_RS: o_csr_wdata = i_csr_rdata | csr_src;
-            QV_CSR_RC: o_csr_wdata = i_csr_rdata & ~csr_src;
+            QV_CSR_RS: o_csr_wdata = csr_old | csr_src;
+            QV_CSR_RC: o_csr_wdata = csr_old & ~csr_src;
             default:   o_csr_wdata = csr_src;
         endcase
     end

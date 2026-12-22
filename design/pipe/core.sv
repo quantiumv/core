@@ -1729,7 +1729,7 @@ module core
     logic        c_instr_retired3;
 
     // declared ahead of csr_file0, which drives them
-    logic [63:0] csr_rdata, mtvec_w, mepc_w;
+    logic [63:0] csr_rdata, csr_rmw_fix, mtvec_w, mepc_w;
 
     // A redirect that changes the translation context (commit's o_redirect_ctx) makes fetch wait a cycle before
     // it issues from the target -- but only where translation is or is about to be on: with satp Bare no
@@ -1775,7 +1775,7 @@ module core
         .o_res_valid(res_valid), .o_res_addr(res_addr),
         .o_regfile_we(rf_we), .o_regfile_sel(rf_sel), .o_regfile_data(rf_data),
         .o_commit_valid(c_valid), .o_commit_rd(c_rd), .o_commit_rd_wen(c_rd_wen), .o_commit_tag(c_tag),
-        .o_csr_addr(c_csr_addr), .i_csr_rdata(csr_rdata), .o_csr_we(c_csr_we), .o_csr_wdata(c_csr_wdata),
+        .o_csr_addr(c_csr_addr), .i_csr_rdata(csr_rdata), .i_csr_rmw_fix(csr_rmw_fix), .o_csr_we(c_csr_we), .o_csr_wdata(c_csr_wdata),
         .o_instr_retired(c_instr_retired), .o_trap_taken(c_trap_taken), .o_trap_cause(c_trap_cause),
         .o_trap_val(c_trap_val), .o_mret_taken(c_mret_taken), .i_mtvec(mtvec_w), .i_mepc(mepc_w),
         .o_sret_taken(c_sret_taken), .o_trap_to_s(c_trap_to_s), .o_priv(priv),
@@ -1962,7 +1962,7 @@ module core
         .o_satp(satp_w), .o_mstatus_sum(mstatus_sum_w), .o_mstatus_mxr(mstatus_mxr_w),
         .o_mstatus_tvm(mstatus_tvm_w),
         .o_mstatus_fs(mstatus_fs_w), .o_frm(frm_w), .o_fflags(fflags_w),
-        .o_mcounteren(mcounteren_w), .o_scounteren(scounteren_w)
+        .o_mcounteren(mcounteren_w), .o_scounteren(scounteren_w), .o_csr_rmw_fix(csr_rmw_fix)
 `ifdef RISCV_FORMAL
         , .o_mcause(mcause_w), .o_scause(scause_w),
         .o_mepc_next(mepc_next_w), .o_sepc_next(sepc_next_w),

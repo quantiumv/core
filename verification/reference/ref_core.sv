@@ -3700,6 +3700,7 @@ module ref_core
      * has to come after alu0, since its write data is alu_result).
      */
     logic [(`WORD_SIZE - 1):0] csr_rdata;
+    logic [(`WORD_SIZE - 1):0] csr_rmw_fix;   // errata E11: csrrs/csrrc on mip modify the software SEIP, not the OR read
 
     /*
      * Privilege / trap classification (U/S/M privilege-mode milestone).
@@ -4249,7 +4250,7 @@ module ref_core
      * plain load/store already uses -- no address-phase arm needed here.
      */
     wire [(`WORD_SIZE - 1):0] alu_operand_a = amo_modify_phase          ? amo_modify_operand_a :
-                                               (is_csr_rs || is_csr_rc)  ? csr_rdata :
+                                               (is_csr_rs || is_csr_rc)  ? (csr_rdata ^ csr_rmw_fix) :
                                                is_auipc                  ? pc        :
                                                                            imm_1;
     /*
@@ -4504,7 +4505,7 @@ module ref_core
         .i_fp_frd_we(fp_reg_write && !(QV_MUTANT == 16)),
         .i_fp_accrue((fp_arith && commit_now && !instr_faulted && !(QV_MUTANT == 15)) ? fpu_flags_q : 5'b0),
         .o_mstatus_fs(mstatus_fs_w), .o_frm(frm_w), .o_fflags(fflags_w),
-        .o_mcounteren(mcounteren_w), .o_scounteren(scounteren_w)
+        .o_mcounteren(mcounteren_w), .o_scounteren(scounteren_w), .o_csr_rmw_fix(csr_rmw_fix)
 `ifdef RISCV_FORMAL
         ,
         .o_mcause(mcause_w),
