@@ -1,0 +1,75 @@
+{
+ "dut": "design/csr_file.sv",
+ "tb": "design/csr_file_tb.sv",
+ "files": [
+  "design/csr_file.sv"
+ ],
+ "flags": [
+  "-g2012",
+  "-I",
+  ".",
+  "-I",
+  "defaults",
+  "-I",
+  "../testbench"
+ ],
+ "cwd": "design",
+ "timeout": 600,
+ "mutants": [
+  {
+   "name": "mideleg keeps every bit",
+   "old": "mideleg_q <= i_csr_wdata & MIDELEG_W;",
+   "new": "mideleg_q <= i_csr_wdata;"
+  },
+  {
+   "name": "mideleg also takes MTI",
+   "old": "localparam logic [(`WORD_SIZE - 1):0] MIDELEG_W = `WORD_SIZE'h222;",
+   "new": "localparam logic [(`WORD_SIZE - 1):0] MIDELEG_W = `WORD_SIZE'h2A2;"
+  },
+  {
+   "name": "mie keeps every bit",
+   "old": "mie_q <= i_csr_wdata & MIE_W;",
+   "new": "mie_q <= i_csr_wdata;"
+  },
+  {
+   "name": "mip keeps every bit",
+   "old": "mip_q <= i_csr_wdata & MIP_W;",
+   "new": "mip_q <= i_csr_wdata;"
+  },
+  {
+   "name": "mip drops the software SEIP",
+   "old": "localparam logic [(`WORD_SIZE - 1):0] MIP_W     = `WORD_SIZE'h222;",
+   "new": "localparam logic [(`WORD_SIZE - 1):0] MIP_W     = `WORD_SIZE'h022;"
+  },
+  {
+   "name": "sip writes every delegated bit",
+   "old": "wire [(`WORD_SIZE - 1):0] sip_w = SIP_W & mideleg_q;",
+   "new": "wire [(`WORD_SIZE - 1):0] sip_w = mideleg_q;"
+  },
+  {
+   "name": "sip writes SSIP even when not delegated",
+   "old": "wire [(`WORD_SIZE - 1):0] sip_w = SIP_W & mideleg_q;",
+   "new": "wire [(`WORD_SIZE - 1):0] sip_w = SIP_W;"
+  },
+  {
+   "name": "SEIP is the line only",
+   "old": "mip_q | (`WORD_SIZE'(i_meip) << 11)",
+   "new": "(mip_q & ~`WORD_SIZE'h200) | (`WORD_SIZE'(i_meip) << 11)"
+  },
+  {
+   "name": "no read-modify-write fix",
+   "old": "assign o_csr_rmw_fix = (i_csr_addr == CSR_ADDR_MIP && i_seip && !mip_q[9]) ? (`WORD_SIZE'(1) << 9) : '0;",
+   "new": "assign o_csr_rmw_fix = '0;"
+  },
+  {
+   "name": "the fix also for sip",
+   "old": "assign o_csr_rmw_fix = (i_csr_addr == CSR_ADDR_MIP && i_seip",
+   "new": "assign o_csr_rmw_fix = ((i_csr_addr == CSR_ADDR_MIP || i_csr_addr == CSR_ADDR_SIP) && i_seip"
+  },
+  {
+   "name": "the fix ignores the software bit",
+   "old": "i_seip && !mip_q[9]) ?",
+   "new": "i_seip) ?"
+  }
+ ]
+}
