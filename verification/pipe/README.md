@@ -791,6 +791,37 @@ The exit gate, on a snapshot of `23ddc3d` (the complete core's gate at its small
 - ACT was stopped after 282 ELFs: on a microarchitectural step, lockstep's H1 and H2 run every ACT ELF on the core
   against the reference, whose ACT results are logged.
 
+### The interrupts Linux needs (R6): MSI, SSI, STI and erratum E11
+
+The core takes the machine software (cause 3, the CLINT's `msip`), supervisor software (1) and supervisor timer (5)
+interrupts, behind `QV_SWINT_EN` (1 since `d8cb15f`). Erratum E11 gives the interrupt CSRs Sail's writable bits. The rules
+and the errata entry are in `../reference/README.md`. With the feature on, the first retirement after a debug resume
+retires alone, so an interrupt software left pending is sampled where the reference samples it.
+
+The exit gate, on a snapshot of `77567e5` (2026-12-22 to 26):
+- **Lint** clean on both cores with `QV_SWINT_EN` 1 and 0.
+- **Regression:** 291/291, ref 84/84. In the gate's own run, at a load of about 15 on 10 threads, two rows of the core
+  hit their time limits (289/291): `tb_core_sv39_random_tb` (1,800 s) and `pipe_rebuild_tb_p64_d64` (180 s). The same
+  binaries, run again with a longer limit, pass (2,136 s and 173 s).
+- **Perf:** the ten CSVs are byte-identical (the kernels take no interrupts). The first run lost rows to the 120 s limit
+  a kernel gets; the numbers are from a second run with a longer one.
+- **OpenOCD** smoke 29/29 and `make run` hello on both cores.
+- **ACT:** rv64im 202/204 and rv64imafdc 426/430 on both cores, with the failures already known.
+- **Sail diff** with `--swint`, `--priv msu` and `m`, 25 seeds each on both cores: 100/100.
+- **Lockstep**, Verilator, the W3 profile with `--swint` and `--irq-mode 3` (the MSIP line is driven too):
+  - 1,000 x 4 (sram/cache x 0/8 wait states): 4,000/4,000;
+  - late modes, no injected interrupts, an M-mode body, and the SoC topology at 0 and 8 wait states: 100 each, 500/500;
+  - `QV_SWINT_EN=0`, 50 x 4: 200/200;
+  - the corpora x 2: act-fd 426, act + fw + 100 random 307, smc, irq, dbg 200, all passing;
+  - REF vs REF 20/20, the corruption self-test, the kill matrix 19/19 (19 is new).
+  - 28 runs at 8 wait states first ran out of the 10 M-cycle budget with every retirement matching: this stimulus
+    makes programs of 650 k to 860 k retirements. They pass with 40 M (`--timeout`).
+- **Mutation:** `e11_unit_csr_file` 11/11, `swint_unit_commit` 15/15, and the specs re-anchored on the changed lines
+  (`o4b` 42/42, `p5d` 36/36, `p6a` 21/21).
+- **Formal:** the commit stage's module proof (with the six interrupt sources, added after the gate's run) and
+  `pipe-w3h`'s cheap checks pass; four further checks have no answer
+  (`../riscv-formal/quantiumv_pipe/README.md`, "After R6").
+
 ## Where the core differs from ref_core.sv
 
 Architectural behavior is the same: the lockstep gate compares every retirement, a CSR snapshot, the bus

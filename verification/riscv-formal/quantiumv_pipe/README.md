@@ -685,3 +685,20 @@ lockstep gate):
   CPU-hours: the shipping model (a third ALU port, two engines and the drain beat on top) is the larger one.
 
 The module proofs do not read the core's defaults: they are unchanged by W3h and were not run again.
+
+### After R6 (MSI, SSI and STI)
+
+The tree of `41bf7b5` with `QV_SWINT_EN=1` (the default since `d8cb15f`). The wrapper drives `i_msip` as a free input. Run
+2026-12-22 to 26 with `run_sweep.sh` (bitwuzla), beside the exit gate and other users' jobs. CPU times; nothing failed.
+
+- **`pipe-w3h`** (the core as it ships): 3 of 3 PASS: `cover` 2:52:50, `causal_ch2` 4:31:56, `pc_bwd_ch2` 4:34:54.
+- **`pipe`** (one commit channel, the shipping dispatch and memory widths since W3h): 5 of 9 PASS: `pc_fwd` 2:40:40,
+  `pc_bwd` 2:47:35, `causal` 2:54:19, `cover` 3:04:00 and `csrc_any_mepc` 8:30:08.
+- **Not proved:** `csrc_any_mcause`, `csrc_any_scause`, `csrc_any_sepc` and `unique`. Each stood in the single query of
+  its last step at a 4 h and at a 10 h cap, and a third run was cut off by a WSL stop. `unique` had already reached its
+  cap on this model at O3 (60,000 s). None of the four was part of the plan's gate.
+- **Module proof** `commit_props` (prove, bmc, cover): PASS, and its 25 known-bad versions are caught, 7 of them new.
+  The gate's own run of it had built `qv_commit` with `SWINT_EN` at its default of 0, so the three interrupts were off,
+  and it had no rule about interrupts. It now builds them in and checks all six sources against a model written from
+  Sail's table: when one is taken, which, to which mode, its cause and vector, and that the first retirement after a
+  debug resume is alone.
