@@ -61,6 +61,8 @@
 #   mispredicted one, two posted stores or branches or FP writes in a group, the third's store not pushed, its register
 #   write, claim clear or minstret pulse wrong, the order or the architectural pc not past it, the reservation not
 #   cleared by it, its FP write, RVFI order, redirect or training lost, its valid or memory result taken for granted.
+#   (R6) and the interrupts, all six sources: --mutants: STI never pending, one order for both modes, MSI after MTI,
+#   STI before SSI, SSI delegated by another bit, SSI blind to its enable, a group in the retirement after a resume.
 #   (W3c) lsq2.sby (qv_lsq2 between a ROB model and two model engines): bmc and cover at depth 2 and 4; dc.sby's
 #   second lookup; --mutants: the cross-engine rule ignored or blind to the dword, a match that is not age-filtered,
 #   both engines steered to slot 0, a kill that leaves an engine's record, a barrier ignored, a second retirement's
@@ -405,6 +407,14 @@ EOF
     multi_mutant commit_train3_lost         commit.sby qv_commit 's/assign t_entry = (ret\[2\] \&\& s_ctl\[2\]) ? he2 : /assign t_entry = /'
     multi_mutant commit_valid3_assumed      commit.sby qv_commit 's/assign hv   = {i_head2_valid,/assign hv   = {i_head1_valid,/'
     multi_mutant commit_res3_assumed        commit.sby qv_commit 's/assign hrok = {i_lsu_res2_ok,/assign hrok = {1'"'"'b1,/'
+    # (R6) the software and supervisor-timer interrupts
+    multi_mutant commit_irq_sti_lost        commit.sby qv_commit 's/wire sti_pending = .*/wire sti_pending = 1'"'"'b0;/'
+    multi_mutant commit_irq_one_order       commit.sby qv_commit 's/wire \[5:0\]  i_grp  = .*/wire [5:0]  i_grp  = i_take;/'
+    multi_mutant commit_irq_msi_after_mti   commit.sby qv_commit 's/i_grp\[4\] ? 4.d3 : i_grp\[3\] ? 4.d7/i_grp[3] ? 4'"'"'d7 : i_grp[4] ? 4'"'"'d3/'
+    multi_mutant commit_irq_sti_first       commit.sby qv_commit 's/i_grp\[1\] ? 4.d1 : i_grp\[0\] ? 4.d5/i_grp[0] ? 4'"'"'d5 : i_grp[1] ? 4'"'"'d1/'
+    multi_mutant commit_irq_ssi_deleg       commit.sby qv_commit 's/wire ssi_to_s    = i_mideleg\[1\];/wire ssi_to_s    = i_mideleg[9];/'
+    multi_mutant commit_irq_ssi_no_enable   commit.sby qv_commit 's/wire ssi_pending = SWINT_EN \& i_mie\[1\] \& i_mip\[1\];/wire ssi_pending = SWINT_EN \& i_mip[1];/'
+    multi_mutant commit_resume_group        commit.sby qv_commit 's/\&\& !(SWINT_EN \&\& resumed_q);/;/'
     rm -rf "$T"
 fi
 

@@ -17,7 +17,11 @@
  *     counter and the architectural pc moved past the group's last member;
  *   - a redirect for a group is the last member's mispredict that was not recovered at execute, to its next pc;
  *   - a third slot never changes what the first two do: a COMMIT_W 2 instance on the same inputs retires the same
- *     first two and never a third, and a COMMIT_W 1 instance never a second.
+ *     first two and never a third, and a COMMIT_W 1 instance never a second;
+ *   - (R6, SWINT_EN as the core ships) an interrupt is taken exactly in the cycle after a retirement, outside Debug
+ *     Mode and with no halt or step waiting, when one of the six sources may be; which one, the mode it goes to, its
+ *     cause and its vector are a model's written from Sail's table (verification/reference/probes/irq_table.txt);
+ *     nothing retires in that cycle; and the first retirement after a debug resume retires alone.
  */
 module commit_props import qv_pkg::*; (
     input  logic clk,
@@ -197,7 +201,7 @@ module commit_props import qv_pkg::*; (
     logic o_rvfi2_frd_wvalid;
     logic [4:0] o_rvfi2_frd_addr;
     logic [63:0] o_rvfi2_frd_wdata;
-    qv_commit #(.RESET_PC(64'h0), .COMMIT_W(3)) dut (.*);
+    qv_commit #(.RESET_PC(64'h0), .SWINT_EN(1'b1), .COMMIT_W(3)) dut (.*);
 
     // the same inputs at two and at one commit
     logic w2_pop, w2_pop2, w2_pop3, w1_pop2;
@@ -329,7 +333,7 @@ module commit_props import qv_pkg::*; (
         logic o_rvfi2_frd_wvalid;
         logic [4:0] o_rvfi2_frd_addr;
         logic [63:0] o_rvfi2_frd_wdata;
-        qv_commit #(.RESET_PC(64'h0), .COMMIT_W(w)) d (.*);
+        qv_commit #(.RESET_PC(64'h0), .SWINT_EN(1'b1), .COMMIT_W(w)) d (.*);
         if (w == 2) begin : g2
             assign w2_pop = o_commit_pop; assign w2_pop2 = o_commit_pop2; assign w2_pop3 = o_commit_pop3;
         end else begin : g1
@@ -382,6 +386,53 @@ module commit_props import qv_pkg::*; (
     logic init = 1'b1;
     always @(posedge clk) init <= 1'b0;
     always @* if (init) assume (rst);
+
+    // ---------------- interrupts: the model ----------------
+    // A source whose mideleg bit is clear goes to M: allowed below M, and in M when MIE is set. A delegated one goes to
+    // S: allowed in U, and in S when SIE is set. Those for M go first; within a set MEI, MSI, MTI, SEI, SSI, STI.
+    localparam logic [63:0] SOURCES = 64'hAAA;
+    function automatic logic [5:0] first_of(input logic [63:0] v);
+        if (v[11]) return 6'd11;
+        if (v[3])  return 6'd3;
+        if (v[7])  return 6'd7;
+        if (v[9])  return 6'd9;
+        if (v[1])  return 6'd1;
+        return 6'd5;
+    endfunction
+    wire        m_on    = (o_priv != 2'b11) || i_mstatus_mie;
+    wire        s_on    = (o_priv == 2'b00) || (o_priv == 2'b01 && i_mstatus_sie);
+    wire [63:0] irq_m   = i_mip & i_mie & SOURCES & ~i_mideleg & {64{m_on}};
+    wire [63:0] irq_s   = i_mip & i_mie & SOURCES & i_mideleg & {64{s_on}};
+    wire        irq_toS = (irq_m == 64'b0);
+    wire [5:0]  irq_no  = irq_toS ? first_of(irq_s) : first_of(irq_m);
+    wire [63:0] irq_tv  = irq_toS ? i_stvec : i_mtvec;
+    wire [63:0] irq_pc  = {irq_tv[63:2], 2'b00} + ((irq_tv[1:0] == 2'b01) ? 64'(irq_no) * 64'd4 : 64'd0);
+    // the cycle after a retirement; from a debug resume to the first retirement after it
+    logic g_ret = 1'b0, g_resumed = 1'b0;
+    always @(posedge clk) begin
+        g_ret <= !rst && pop;
+        if (rst)               g_resumed <= 1'b0;
+        else if (i_dbg_resume) g_resumed <= 1'b1;
+        else if (pop)          g_resumed <= 1'b0;
+    end
+    always @* if (!rst) begin
+        assert (o_irq_taken == (g_ret && !i_dbg_in_debug && !i_dbg_halt_req && !i_dbg_stepping
+                                && ((irq_m | irq_s) != 64'b0)));
+        if (o_irq_taken) begin
+            assert (!pop && !o_dbg_entry);
+            assert (o_trap_taken && o_trap_to_s == irq_toS && o_trap_val == 64'b0);
+            assert (o_trap_cause == {1'b1, 57'b0, irq_no});
+            assert (o_redirect_valid && o_redirect_pc == irq_pc);
+        end
+        assert (!(pop2 && g_resumed));
+        // (lemma) the sample point and the resume flag are these, in all three instances
+        assert (dut.commit_q == g_ret && dut.resumed_q == g_resumed);
+        assert (g_w[2].d.resumed_q == g_resumed && g_w[1].d.resumed_q == g_resumed);
+    end
+    always @(posedge clk) if (!init && !rst && !$past(rst) && $past(o_irq_taken)) begin
+        assert (o_priv == ($past(irq_toS) ? 2'b01 : 2'b11));
+        assert (o_pc == $past(irq_pc));
+    end
 
     // ---------------- the rules ----------------
     always @* if (!rst) begin
@@ -469,5 +520,19 @@ module commit_props import qv_pkg::*; (
         cover (pop3 && fpw2 && i_head2_ctrl.cls == QV_FU_FPU);
         cover (pop3 && is_lsu(i_head2_ctrl) && is_lsu(i_head1_ctrl) && is_lsu(i_head_ctrl));
         cover (pop2 && !pop3 && i_head2_valid);
+        // each source taken in M, and the three that Sail lets S have taken in S
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd11);
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd3);
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd7);
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd9);
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd1);
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd5);
+        cover (o_irq_taken && o_trap_to_s && o_trap_cause[5:0] == 6'd9);
+        cover (o_irq_taken && o_trap_to_s && o_trap_cause[5:0] == 6'd1);
+        cover (o_irq_taken && o_trap_to_s && o_trap_cause[5:0] == 6'd5);
+        // STI, last in the order, for M ahead of a delegated SEI that S could take
+        cover (o_irq_taken && !o_trap_to_s && o_trap_cause[5:0] == 6'd5 && irq_s[9]);
+        // a retirement alone after a resume, with a complete entry behind it
+        cover (pop && g_resumed && i_head1_valid && i_head1_entry.complete);
     end
 endmodule
